@@ -5,6 +5,7 @@
 --
 -- On real Supabase these already exist; this file is never run there.
 --   - roles "anon" (signed out) and "authenticated" (signed in)
+--   - the default "all rights" grants Supabase gives anon and authenticated
 --   - schema "auth" with a users table and auth.uid(), which returns the
 --     signed-in user's id. Supabase reads it from the request's login token;
 --     here the test sets it with set_config('request.jwt.claim.sub', ...).
@@ -18,3 +19,12 @@ create function auth.uid() returns uuid language sql stable as $$
 $$;
 grant usage on schema auth to anon, authenticated;
 grant usage on schema public to anon, authenticated;
+
+-- Real Supabase gives the API roles every right on any new table in
+-- "public" (its default privileges). Copying that here keeps the tests
+-- honest: our migrations must take those rights away, not assume they were
+-- never given. (Found Dec 14, 2026 ET when the first live project showed
+-- the gap that this shim had hidden.)
+alter default privileges in schema public grant all on tables to anon, authenticated;
+alter default privileges in schema public grant all on sequences to anon, authenticated;
+alter default privileges in schema public grant all on functions to anon, authenticated;
