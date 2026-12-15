@@ -1,7 +1,9 @@
 # Phase 2: uploads, date reading and reminders
 
-Written Tuesday, Dec 15, 2026 (US Eastern). Read alongside the code; every
-file starts with a comment saying what it is for.
+Written Tuesday, Dec 15, 2026 (US Eastern), updated the same day after the
+owner asked to keep originals for inspections and to let each person see
+their own documents. Read alongside the code; every file starts with a
+comment saying what it is for.
 
 ## The idea in one paragraph
 
@@ -10,7 +12,10 @@ malware, cleaned of hidden metadata and stored privately. An **isolated AI
 worker** (Claude, with no tools and no access to anything else) reads the
 credential type, issuer and dates, and its answer is saved as a
 **suggestion**. Nothing counts until **a person approves it**; only then is
-a verified credential created, and the original file is deleted. A
+a verified credential created. The original is **kept, encrypted**, only
+when the rule pack says the records must be kept (Michigan AFC: 2 years),
+and is deleted automatically when that period ends. ID documents and
+anything showing an ID or account number are never kept. A
 **reminder job** runs every 15 minutes, re-checks every subject with the
 engine, and sends email (Resend) and text (Twilio) reminders on the rule
 pack's schedule, at the pack's send time in the recipient's own time zone.
@@ -19,10 +24,13 @@ pack's schedule, at the pack's send time in the recipient's own time zone.
 upload --checkFile--scan--stripMetadata--store--> awaiting_extraction
           (refused files are recorded, never stored)
 awaiting_extraction --AI worker (suggestion only)--> awaiting_review
-awaiting_review --a person approves--> verified  (credential created, file deleted)
+awaiting_review --a person approves--> verified  (credential created; file kept
+                                                   encrypted if the pack says so,
+                                                   otherwise deleted)
                 --a person rejects---> rejected  (file deleted)
                 --nobody, 30 days----> expired_unreviewed (file deleted)
 
+daily: purgeExpiredOriginals() deletes kept files whose period is over
 every 15 min: evaluate() --> planReminders() --> Resend / Twilio --> reminder_deliveries
 ```
 
@@ -34,7 +42,11 @@ every 15 min: evaluate() --> planReminders() --> Resend / Twilio --> reminder_de
 | Metadata removal (GPS etc.) | `src/documents/metadata.ts` | JPEG and PNG; PDFs pass through (known limit) |
 | Malware scan | `src/documents/scanner.ts` | ClamAV `clamd` over the network; fails closed |
 | Pipeline steps 1 to 5 | `src/documents/pipeline.ts` | Never creates a credential |
-| Human review, retention | `src/documents/review.ts` | Approve, reject, purge after 30 days |
+| Human review, retention | `src/documents/review.ts` | Approve, reject, purge unreviewed (30 days) and expired originals |
+| Encryption of stored files | `src/documents/encryption.ts` | AES-256-GCM, a key per file, wrapped with a key per company |
+| View, print, download | `src/documents/access.ts` | 5-minute signed links; every open logged first |
+| Signed tokens | `src/security/tokens.ts` | Shared by reminder and document links |
+| How long to keep originals | `src/engine/rule-pack/retention.ts` | From the pack's `document_retention` |
 | Storage and database ports | `src/documents/ports.ts` | Supabase versions come with the app |
 | AI worker | `src/extraction/claude-reader.ts` | Claude Opus 5.5, structured output, no tools |
 | Worker's answer form and checks | `src/extraction/output-schema.ts` | Re-checks dates; strips long numbers |
@@ -56,7 +68,10 @@ every 15 min: evaluate() --> planReminders() --> Resend / Twilio --> reminder_de
 | A document can never change a rule | The worker can only choose a credential type from the pack's own list and fill two dates; the reviewer's values are checked against the pack |
 | The AI step has no tools and no credentials | No `tools` in the request; `tests/extraction/isolation.test.ts` fails if the worker imports database, storage, socket, file or reminder code |
 | AI output is checked against a strict schema | Structured output plus `cleanModelOutput` |
-| Hold less data | No file names stored; long numbers stripped from AI text; originals deleted after review |
+| Hold less data | No file names stored; long numbers stripped from AI text; originals kept only where the pack cites a record-keeping rule, never for IDs or background checks, never when the reviewer says an ID/account number is visible, and deleted when the period ends |
+| Kept originals are unreadable without our key | `encryption.ts`, on top of Supabase's own disk encryption; a file opens only for its own company and document (`tests/documents/encryption.test.ts`) |
+| Every view and print is recorded | `access.ts` writes `document_access_log` before decrypting; the table is append-only |
+| A person sees only their own records | `subjects.account_user_id` plus the `*_self_read` policies; read-only (`tests/db/document-review.test.ts`) |
 | Malware scan, fail closed | `ClamdScanner` returns "error" on any doubt, and the pipeline refuses the file |
 | One company cannot see another's uploads, contacts or reminders | RLS on all four new tables (`tests/db/rls.test.ts`) |
 | No texts without consent; opt-outs respected | Database check on `notification_contacts`; `plan.ts` skips opted-out contacts |
@@ -75,6 +90,43 @@ the newest one is sent, with the true days left. Each send is remembered, so
 nobody gets the same reminder twice. Pending uploads do not stop reminders;
 an approved renewal does.
 
+## Keeping originals for inspections
+
+The rule pack decides, never the code (house rule 3). Michigan AFC v0.3 says:
+
+| What | Kept for | Rule |
+|---|---|---|
+| Staff documents (training cards, TB, CPR...) | 2 years after employment ends | R 400.639(2); training proof is part of the staff record, R 400.629(7) |
+| Home documents (drills, inspections...) | 2 years from the document date | R 400.715, R 400.649, R 400.693(3) |
+| Driver's license, background check | Never kept (only dates and checks are) | Security baseline |
+
+Source: the Michigan AFC licensing rules (single ruleset) filed Nov 3, 2025,
+on michigan.gov (https://www.michigan.gov/lara/-/media/Project/Websites/lara/bchs/afc/AFC-single-ruleset-final.pdf). Small group homes licensed under the older R 400.14xxx rules
+keep records 3 years (R 400.14208); if any of the owner's homes are licensed
+that way, the pack needs a second rule.
+
+How it works:
+
+- The reviewer answers "Is an SSN, driver's license, state ID, bank or card
+  number visible?" (the AI's guess pre-fills it). Yes = the original is
+  deleted; only the dates are kept.
+- Each file gets its own random key; that key is locked with the company's
+  key, which is derived from a numbered master key (`DOCUMENT_MASTER_KEYS`).
+  New master keys can be added; old files keep opening with the old key.
+- To view or print, the app asks `requestDocumentAccess` for a link valid
+  5 minutes. Opening it checks access again, writes the access log, then
+  decrypts. Responses are never cached.
+- `purgeExpiredOriginals` runs daily. A staff file gets its delete date
+  when `employment_end` is recorded.
+
+## People seeing their own records
+
+A subject (an employee, a food truck operator) can be linked to a sign-in
+with `subjects.account_user_id`. That person can then **read** their own
+subject row, documents, credentials, results and access log, and nothing
+of anyone else's. They cannot change anything. Archiving the subject ends
+their access.
+
 ## Settings (environment secrets, never in code)
 
 | Name | What it is |
@@ -84,6 +136,8 @@ an approved renewal does.
 | `RESEND_API_KEY`, `RESEND_FROM` | Email sending; `RESEND_FROM` on a domain with SPF, DKIM and DMARC |
 | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_MESSAGING_SERVICE_SID` | Text sending (A2P 10DLC registration per brand) |
 | `REMINDER_LINK_SECRET` | At least 32 random characters, for signing reminder links |
+| `DOCUMENT_MASTER_KEYS` | `1:<base64 of 32 random bytes>`; add `,2:<...>` to rotate. **Back it up somewhere safe: if it is lost, kept files cannot be opened** |
+| `DOCUMENT_LINK_SECRET` | At least 32 random characters, for signing view/print links |
 
 ## What is deliberately not here yet
 
@@ -94,6 +148,9 @@ an approved renewal does.
 - A deployed ClamAV server (plan: the official `clamav/clamav` container on
   a small host, reachable only privately).
 - The Vercel Cron entry that calls `runReminders` every 15 minutes.
+- A cloud key service (KMS) to hold the master key, which would also allow
+  destroying one company's key on request. Today the key is an environment
+  secret.
 - PDF metadata removal; "please review this upload" nudges; reminders in
   other languages (model v1 change 9).
 

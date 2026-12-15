@@ -34,6 +34,7 @@ const TENANT_TABLES = [
   'document_extractions',
   'notification_contacts',
   'reminder_deliveries',
+  'document_access_log',
 ] as const;
 
 // Fixed ids make failures easy to read.
@@ -107,8 +108,8 @@ async function seedCompany(userId: string, name: string): Promise<{ company: str
   // the server (service role) writes.
   await asAdmin();
   const [doc] = await rows<{ id: string }>(
-    `insert into documents (company_id, subject_id, uploaded_by, status, media_type, size_bytes, storage_path)
-     values ($1, $2, $3, 'awaiting_review', 'application/pdf', 1234, 'x/y') returning id`,
+    `insert into documents (company_id, subject_id, uploaded_by, status, media_type, size_bytes, storage_path, encryption_key_version)
+     values ($1, $2, $3, 'awaiting_review', 'application/pdf', 1234, 'x/y', 1) returning id`,
     [company, person!.id, userId],
   );
   await rows(
@@ -121,6 +122,11 @@ async function seedCompany(userId: string, name: string): Promise<{ company: str
      values ($1, $2, $3, 'mi-afc.dcs.cpr', '2028-02-01', 30, 'email', 'sent', '2028-01-02T14:30:00Z')`,
     [company, person!.id, contact!.id],
   );
+  await rows(`insert into document_access_log (company_id, document_id, user_id, action) values ($1, $2, $3, 'view')`, [
+    company,
+    doc!.id,
+    userId,
+  ]);
   return { company: company!, subject: person!.id };
 }
 

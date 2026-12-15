@@ -25,6 +25,7 @@ Return:
 - issuer_name: the organization that issued it, as printed (for example a training company or agency). Never a person's name.
 - issued_on: the issue, completion or "date of training" date as printed, as YYYY-MM-DD.
 - expires_on: the expiration, "valid through" or "renew by" date as printed, as YYYY-MM-DD. If the document shows no end date, return null. Never calculate an end date from a rule you know; only report what is printed.
+- sensitive_numbers_visible: true if a Social Security number, driver's license or state ID number, bank account or card number is visible anywhere on the document (do not copy it), otherwise false.
 - confidence: high only when the type and every date you returned are clearly printed; low when the image is blurry, a date is ambiguous (for example 03/04/2027), or the document looks altered.
 - notes: at most two short sentences that help the reviewer, such as which date was ambiguous. Never copy license, card, certificate or ID numbers, or any personal details other than what is needed to explain a problem.
 

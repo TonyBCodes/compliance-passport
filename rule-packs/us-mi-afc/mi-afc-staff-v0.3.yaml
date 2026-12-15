@@ -10,6 +10,12 @@
 #   the event the engine measures from. Every open question ("gap") from v0.2
 #   is kept on its requirement. v0.2 stays as the research record.
 #
+#   Added Dec 15, 2026 (phase 2, still no requirement changed): the event
+#   employment_end and document_retention (how long uploaded originals are
+#   kept for inspections, from R 400.639(2) and R 400.619(7)-(8) of the
+#   2025 AFC ruleset; driver's license images and background-check reports
+#   are never kept, house rule 5).
+#
 #   Two places where turning words into data forced a choice. Both are
 #   flagged as gaps for the owner:
 #     1. "Specially certified staff" is worked out from data: staff linked
@@ -90,6 +96,11 @@ events:
   start_independent_work:
     subject_kind: person
     description: First shift working without direct supervision.
+  employment_end:
+    subject_kind: person
+    description: >-
+      Last day of employment. Staff records must be kept for 2 years after
+      this (R 400.639(2)), so uploaded originals are deleted 2 years later.
   start_supervising_medication:
     subject_kind: person
     description: First day the person supervises residents taking medication.
@@ -143,6 +154,29 @@ sources:
 reminders:
   days_before: [30, 14, 7, 1, 0]
   send_time_local: "09:30"
+
+# -----------------------------------------------------------------------------
+# How long to keep uploaded originals so they can be shown to a licensing
+# consultant, then deleted (src/engine/rule-pack/schema.ts explains the
+# format). Checked against the AFC ruleset filed Nov 3, 2025.
+# -----------------------------------------------------------------------------
+document_retention:
+  person:
+    keep: true
+    period: { years: 2 }
+    counted_from: { event: employment_end }
+    citation: >-
+      R 400.639(2): staff records are kept for 2 years after the staff
+      member's employment ends. Training proof belongs in the staff record
+      (R 400.629(7)).
+  home:
+    keep: true
+    period: { years: 2 }
+    counted_from: document_date
+    citation: >-
+      Home records with a stated period are kept 2 years: smoke detection
+      inspections and evacuation assessments (R 400.715), electrical
+      inspection reports (R 400.649), incident records (R 400.693(3)).
 
 requirements:
 
@@ -476,6 +510,11 @@ requirements:
         Driver's license. Security baseline: keep only the end date, a keyed
         hash and the last 4 digits; delete the image after matching.
       sources: [uploaded_certificate]
+    document_retention:
+      keep: false
+      reason: >-
+        A driver's license image is an ID image (house rule 5). Only the end
+        date is kept; the image is deleted after review.
     citation: R 400.639 (copy of driver's license for staff who drive residents)
     source_origin: owner_confirmed
     notes: Role and credential confirmed by the owner on Dec 14, 2026 (Arvon data).
@@ -488,6 +527,11 @@ requirements:
     evidence:
       description: Status and date of the check only, never the report
       sources: [mi_workforce_background_check, uploaded_certificate]
+    document_retention:
+      keep: false
+      reason: >-
+        Background-check reports are never stored (house rule 5). Only the
+        status and date are kept.
     citation: Not found in the ruleset text read. Likely the AFC Licensing Act, section 34b.
     source_origin: owner_knowledge_needed
     notes: The owner's company policy repeats this every 730 days (policy, not law).

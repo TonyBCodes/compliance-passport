@@ -68,7 +68,7 @@ describe('signed links', () => {
   it('rejects edited, wrongly signed and expired links', () => {
     const token = signLink(target, SECRET, NOW);
     const [body, sig] = token.split('.');
-    const edited = Buffer.from(JSON.stringify({ c: 'other-co', s: 'x', r: 'y', exp: 9e9 })).toString('base64url');
+    const edited = Buffer.from(JSON.stringify({ k: 'reminder', c: 'other-co', s: 'x', r: 'y', exp: 9e9 })).toString('base64url');
     expect(verifyLink(`${edited}.${sig}`, SECRET, NOW)).toBeNull();
     expect(verifyLink(token, 'another-secret-that-is-also-32-characters', NOW)).toBeNull();
     expect(verifyLink(`${body}`, SECRET, NOW)).toBeNull();
@@ -76,7 +76,7 @@ describe('signed links', () => {
   });
 
   it('refuses a weak secret', () => {
-    expect(() => signLink(target, 'short', NOW)).toThrow(/at least 32/);
+    expect(() => signLink(target, 'short', NOW)).toThrow(/at least 32 characters/);
   });
 });
 

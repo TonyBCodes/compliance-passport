@@ -10,6 +10,8 @@
  */
 import { randomUUID } from 'node:crypto';
 import type {
+  AccessLog,
+  AccessLogEntry,
   DocumentRecord,
   DocumentRepository,
   DocumentStore,
@@ -17,6 +19,7 @@ import type {
   NewCredential,
 } from '../../src/documents/ports.js';
 import type { MalwareScanner, ScanResult } from '../../src/documents/scanner.js';
+import { MasterKeyProvider } from '../../src/documents/encryption.js';
 import type { DateReader, ReadOutcome, ReadRequest } from '../../src/extraction/claude-reader.js';
 import type { DeliveryRecord, ReminderBatch, ReminderRepository } from '../../src/reminders/run.js';
 import { reminderKey } from '../../src/reminders/plan.js';
@@ -76,6 +79,27 @@ export class InMemoryDocumentRepository implements DocumentRepository {
   async listDocuments(filter: { statuses: DocumentRecord['status'][]; createdBefore: Date }): Promise<DocumentRecord[]> {
     return this.documents.filter((d) => filter.statuses.includes(d.status) && d.created_at < filter.createdBefore);
   }
+  async listKeptOriginals(): Promise<DocumentRecord[]> {
+    return this.documents.filter((d) => d.status === 'verified' && d.storage_path !== null).map((d) => ({ ...d }));
+  }
+  /** Events recorded for subjects: "subjectId|eventType" -> date. Tests fill this in. */
+  readonly events = new Map<string, string>();
+  async subjectEventDate(subjectId: string, eventType: string): Promise<string | null> {
+    return this.events.get(`${subjectId}|${eventType}`) ?? null;
+  }
+}
+
+/** The access log, as an array. */
+export class InMemoryAccessLog implements AccessLog {
+  readonly entries: AccessLogEntry[] = [];
+  async record(entry: AccessLogEntry): Promise<void> {
+    this.entries.push(entry);
+  }
+}
+
+/** A test key provider: fixed master keys, so tests never need a real secret. */
+export function testKeys(versions: number[] = [1]): MasterKeyProvider {
+  return new MasterKeyProvider(new Map(versions.map((v) => [v, Buffer.alloc(32, v)])));
 }
 
 /** A scanner that gives a fixed answer and counts how often it was asked. */

@@ -31,6 +31,7 @@ const answer = (over: Record<string, unknown> = {}) => ({
   expires_on: '2028-11-30',
   confidence: 'high',
   instructions_detected: false,
+  sensitive_numbers_visible: false,
   notes: null,
   ...over,
 });
@@ -139,6 +140,13 @@ describe('our own checks on the model answer', () => {
     const out = cleanModelOutput(answer({ instructions_detected: true }), CANDIDATES)!;
     expect(out.instructions_detected).toBe(true);
     expect(out.notes).toMatch(/tries to give instructions/);
+  });
+
+  it('flags a visible ID or account number so the original is not kept', () => {
+    const out = cleanModelOutput(answer({ sensitive_numbers_visible: true }), CANDIDATES)!;
+    expect(out.sensitive_numbers_visible).toBe(true);
+    expect(out.notes).toMatch(/will not be kept/);
+    expect(cleanModelOutput(answer(), CANDIDATES)!.sensitive_numbers_visible).toBe(false);
   });
 
   it('cuts very long text', () => {

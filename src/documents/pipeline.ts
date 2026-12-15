@@ -5,7 +5,8 @@
  *   1. checkFile       is it really a PDF/JPEG/PNG, small enough, no scripts?
  *   2. scan            ClamAV malware scan (fail closed)
  *   3. stripMetadata   remove GPS and other hidden data from photos
- *   4. store           save to private storage; record the document row
+ *   4. store           encrypt with the company's key (encryption.ts), save to
+ *                      private storage, record the document row
  *   5. extractDates    the isolated AI worker reads the dates
  *   6. awaiting_review a person must now approve or reject (review.ts)
  *
@@ -20,6 +21,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { DateReader } from '../extraction/claude-reader.js';
 import type { ExtractionCandidate } from '../extraction/output-schema.js';
+import { decryptDocument, encryptDocument, type KeyProvider } from './encryption.js';
 import { checkFile, DEFAULT_FILE_LIMITS, type FileLimits } from './file-checks.js';
 import { stripMetadata } from './metadata.js';
 import type { DocumentRecord, DocumentRepository, DocumentStore, ExtractionRecord } from './ports.js';
@@ -30,6 +32,7 @@ export interface UploadDeps {
   repo: DocumentRepository;
   store: DocumentStore;
   scanner: MalwareScanner;
+  keys: KeyProvider;
   limits?: FileLimits;
   /** For tests: a fixed clock. */
   now?: () => Date;
@@ -64,6 +67,9 @@ function baseRecord(input: UploadInput): Omit<DocumentRecord, 'id' | 'created_at
     review_note: null,
     credential_id: null,
     original_deleted_at: null,
+    encryption_key_version: null,
+    retention_rule: null,
+    retain_until: null,
   };
 }
 
@@ -111,10 +117,13 @@ export async function receiveUpload(deps: UploadDeps, input: UploadInput): Promi
     return deps.repo.insertDocument({ ...scanned, status: 'rejected_file', rejection_reason: 'The image file is damaged.' });
   }
 
-  // Step 4: store privately, then record the row. Paths use ids only, no names.
+  // Step 4: encrypt, store privately, then record the row. Paths use ids
+  // only, no names. The fingerprint is of the clean original, so it proves
+  // what was reviewed whatever key it is stored under.
   const id = randomUUID();
   const storage_path = `${input.company_id}/${input.subject_id}/${id}`;
-  await deps.store.put(storage_path, clean, check.mediaType);
+  const encrypted = encryptDocument(clean, { company_id: input.company_id, document_id: id }, deps.keys);
+  await deps.store.put(storage_path, encrypted, check.mediaType);
   try {
     return await deps.repo.insertDocument({
       ...scanned,
@@ -123,6 +132,7 @@ export async function receiveUpload(deps: UploadDeps, input: UploadInput): Promi
       size_bytes: clean.length,
       sha256: createHash('sha256').update(clean).digest('hex'),
       storage_path,
+      encryption_key_version: deps.keys.currentVersion,
     });
   } catch (err) {
     // If the row could not be saved, do not leave an orphan file behind.
@@ -136,6 +146,7 @@ export interface ExtractDeps {
   repo: DocumentRepository;
   store: DocumentStore;
   reader: DateReader;
+  keys: KeyProvider;
 }
 
 /**
@@ -159,7 +170,9 @@ export async function extractDates(
     throw new Error(`Document ${documentId} is not waiting for the date reader (status ${doc.status}).`);
   }
 
-  const bytes = await deps.store.get(doc.storage_path);
+  // Decrypt here, in the server step; the worker only ever sees plain bytes
+  // of this one file, never a key.
+  const bytes = decryptDocument(await deps.store.get(doc.storage_path), { company_id: doc.company_id, document_id: doc.id }, deps.keys);
   // The worker gets the file and the candidate list. Nothing else.
   const result = await deps.reader.read({ bytes, mediaType: doc.media_type, candidates });
 

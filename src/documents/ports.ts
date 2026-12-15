@@ -15,6 +15,7 @@
  */
 import type { AllowedMediaType } from './file-checks.js';
 import type { ExtractedFields } from '../extraction/output-schema.js';
+import type { DocumentRetention } from '../engine/index.js';
 
 /** Where an upload is in the pipeline. Same list as documents.status. */
 export type DocumentStatus =
@@ -47,6 +48,12 @@ export interface DocumentRecord {
   review_note: string | null;
   credential_id: string | null;
   original_deleted_at: Date | null;
+  /** Which master key version encrypted the stored file (encryption.ts). */
+  encryption_key_version: number | null;
+  /** The rule pack's retention rule, copied at approval (see engine retention.ts). */
+  retention_rule: DocumentRetention | null;
+  /** Last day to keep the original. null while waiting for an event (e.g. employment end). */
+  retain_until: string | null;
   created_at: Date;
 }
 
@@ -96,4 +103,22 @@ export interface DocumentRepository {
   insertCredential(c: NewCredential): Promise<{ id: string }>;
   /** Documents in one of the statuses that arrived before the given moment. */
   listDocuments(filter: { statuses: DocumentStatus[]; createdBefore: Date }): Promise<DocumentRecord[]>;
+  /** Verified documents whose original file is still stored. */
+  listKeptOriginals(): Promise<DocumentRecord[]>;
+  /** The date an event (e.g. employment_end) happened to a subject, if recorded. */
+  subjectEventDate(subjectId: string, eventType: string): Promise<string | null>;
+}
+
+/** One row of document_access_log: who opened which document, and how. */
+export interface AccessLogEntry {
+  company_id: string;
+  document_id: string;
+  user_id: string;
+  action: 'view' | 'print' | 'download';
+  accessed_at: Date;
+}
+
+/** Records every view, print and download (security baseline, "Logging"). */
+export interface AccessLog {
+  record(entry: AccessLogEntry): Promise<void>;
 }

@@ -7,18 +7,16 @@
  *   the right page in the app ("upload the renewal for this requirement").
  *   The link carries only ids (company, subject, requirement), never names
  *   or dates, and a signature so nobody can edit it to point elsewhere.
+ *   The signing itself lives in src/security/tokens.ts.
  *
  * WHAT A LINK DOES NOT DO
  *   It does not sign anyone in. The app still asks the person to sign in
  *   (with MFA where set up) and checks they belong to the company before
  *   showing anything. So a forwarded or leaked link reveals nothing.
  *
- * HOW
- *   token = base64url(payload JSON) + "." + base64url(HMAC-SHA256 signature)
- *   The secret key comes from the environment (REMINDER_LINK_SECRET), never
- *   from code (house rule 6).
+ * The secret comes from the environment (REMINDER_LINK_SECRET).
  */
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { signToken, verifyToken } from '../security/tokens.js';
 
 /** What a reminder link points at. Ids only. */
 export interface LinkTarget {
@@ -27,20 +25,8 @@ export interface LinkTarget {
   requirement_id: string;
 }
 
-interface Payload {
-  c: string;
-  s: string;
-  r: string;
-  /** Expiry, in seconds since 1970 (UTC). */
-  exp: number;
-}
-
 /** How long a reminder link works: 14 days, long enough to cover the next tier. */
 export const DEFAULT_LINK_LIFETIME_DAYS = 14;
-
-function sign(data: string, secret: string): string {
-  return createHmac('sha256', secret).update(data).digest('base64url');
-}
 
 /**
  * signLink — makes a token for a reminder link.
@@ -49,36 +35,22 @@ function sign(data: string, secret: string): string {
  * Throws: if the secret is too short to be safe.
  */
 export function signLink(target: LinkTarget, secret: string, now: Date, lifetimeDays = DEFAULT_LINK_LIFETIME_DAYS): string {
-  if (secret.length < 32) throw new Error('REMINDER_LINK_SECRET must be at least 32 characters.');
-  const payload: Payload = {
-    c: target.company_id,
-    s: target.subject_id,
-    r: target.requirement_id,
-    exp: Math.floor(now.getTime() / 1000) + lifetimeDays * 24 * 60 * 60,
-  };
-  const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
-  return `${body}.${sign(body, secret)}`;
+  return signToken(
+    { k: 'reminder', c: target.company_id, s: target.subject_id, r: target.requirement_id },
+    secret,
+    now,
+    lifetimeDays * 24 * 60 * 60,
+  );
 }
 
 /**
  * verifyLink — checks a token from a URL.
- * Takes: the token, the secret and the current moment.
- * Returns: the target if the signature is right and it has not expired;
- * otherwise null (the app then just shows its normal home page).
+ * Returns: the target if the signature is right, it is a reminder link,
+ * and it has not expired; otherwise null (the app then just shows its
+ * normal home page).
  */
 export function verifyLink(token: string, secret: string, now: Date): LinkTarget | null {
-  const [body, signature] = token.split('.');
-  if (!body || !signature) return null;
-  const expected = Buffer.from(sign(body, secret));
-  const given = Buffer.from(signature);
-  // timingSafeEqual stops an attacker from guessing the signature byte by
-  // byte by timing how long the comparison takes.
-  if (expected.length !== given.length || !timingSafeEqual(expected, given)) return null;
-  try {
-    const p = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as Payload;
-    if (typeof p.exp !== 'number' || p.exp * 1000 < now.getTime()) return null;
-    return { company_id: p.c, subject_id: p.s, requirement_id: p.r };
-  } catch {
-    return null;
-  }
+  const p = verifyToken(token, secret, now);
+  if (!p || p.k !== 'reminder' || !p.c || !p.s || !p.r) return null;
+  return { company_id: p.c, subject_id: p.s, requirement_id: p.r };
 }

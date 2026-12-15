@@ -10,6 +10,16 @@
 --   notification_contacts  who gets reminders, by email or text message
 --   reminder_deliveries    every reminder we sent (or failed to send), so
 --                          nobody gets the same reminder twice
+--   document_access_log    every view, print and download of a kept original
+--   subjects.account_user_id  lets a person (an employee, a truck operator)
+--                          sign in and see their OWN documents and statuses
+--
+-- KEPT ORIGINALS (owner decision, Dec 14, 2026 ET)
+--   Approved originals are kept, encrypted with the company's own key
+--   (src/documents/encryption.ts), for the rule pack's record-keeping
+--   period, so they can be shown or printed for inspections; then deleted.
+--   Every view and print is logged. ID images and background-check reports
+--   are never kept (house rule 5).
 --
 -- THE KEY SAFETY RULE: UPLOADS STAY PENDING UNTIL A PERSON VERIFIES THEM
 --   The server (and the AI worker behind it) can create documents and
@@ -64,15 +74,20 @@ create table public.documents (
   review_note         text check (review_note is null or length(review_note) <= 500),
   credential_id       uuid,
   original_deleted_at timestamptz,
+  encryption_key_version smallint check (encryption_key_version is null or encryption_key_version > 0),
+  retention_rule      jsonb check (retention_rule is null or jsonb_typeof(retention_rule) = 'object'),
+  retain_until        date,
   created_at          timestamptz not null default now(),
   foreign key (company_id, subject_id) references public.subjects (company_id, id) on delete cascade,
+  -- A stored file is always encrypted: no path without a key version.
+  check (storage_path is null or encryption_key_version is not null),
   foreign key (company_id, credential_id) references public.credentials (company_id, id) on delete set null (credential_id),
   -- A verified document must point at the credential it created.
   check (status <> 'verified' or credential_id is not null),
   -- Lets document_extractions point at (company_id, id).
   unique (company_id, id)
 );
-comment on table public.documents is 'One uploaded file (a card, certificate or license) and where it is in the pipeline. The file itself is kept in private storage only until a person reviews it, then deleted. Uploads never count toward compliance until a person verifies them.';
+comment on table public.documents is 'One uploaded file (a card, certificate or license) and where it is in the pipeline. The file itself is kept encrypted in private storage for the rule pack''s record-keeping period (for inspections), then deleted. Uploads never count toward compliance until a person verifies them.';
 comment on column public.documents.id is 'Unique id for the upload.';
 comment on column public.documents.company_id is 'The company the upload belongs to. Row-level security uses it.';
 comment on column public.documents.subject_id is 'The subject (person, home, truck...) the document is about.';
@@ -82,7 +97,7 @@ comment on column public.documents.rejection_reason is 'A short plain-English re
 comment on column public.documents.media_type is 'The file type, worked out from the file''s first bytes (not from its name): PDF, JPEG or PNG. Empty when the file was refused because it is none of those.';
 comment on column public.documents.size_bytes is 'The file size in bytes (after metadata was removed, for accepted files).';
 comment on column public.documents.sha256 is 'SHA-256 fingerprint of the stored file, to spot duplicates and prove what was reviewed.';
-comment on column public.documents.storage_path is 'Where the file sits in the private storage bucket. Empty once the original is deleted.';
+comment on column public.documents.storage_path is 'Where the encrypted file sits in the private storage bucket. Empty once the original is deleted.';
 comment on column public.documents.scanned_at is 'When the malware scan finished.';
 comment on column public.documents.scan_engine is 'Which scanner checked the file, e.g. clamav.';
 comment on column public.documents.reviewed_by is 'The person who approved or rejected the upload. Required for those two statuses.';
@@ -90,6 +105,9 @@ comment on column public.documents.reviewed_at is 'When the person approved or r
 comment on column public.documents.review_note is 'An optional note from the reviewer, e.g. why it was rejected.';
 comment on column public.documents.credential_id is 'The credential created when a person approved the upload.';
 comment on column public.documents.original_deleted_at is 'When the original file was deleted from storage (security baseline: keep documents only as long as needed).';
+comment on column public.documents.encryption_key_version is 'Which master key version encrypted the stored file (each company gets its own key derived from it). Needed to decrypt, and to find files to re-encrypt when a key is replaced.';
+comment on column public.documents.retention_rule is 'The rule pack''s record-keeping rule for this document, copied when it was approved (keep or not, how long, counted from what, and the citation).';
+comment on column public.documents.retain_until is 'The last day the original is kept for inspections; it is deleted after this. Empty while waiting for the event it counts from (e.g. the employee''s last day).';
 comment on column public.documents.created_at is 'When the upload arrived.';
 
 -- -----------------------------------------------------------------------------
@@ -107,6 +125,7 @@ create table public.document_extractions (
   expires_on            date,
   confidence            text check (confidence is null or confidence in ('high', 'medium', 'low')),
   instructions_detected boolean not null default false,
+  sensitive_numbers_visible boolean not null default false,
   notes                 text check (notes is null or length(notes) <= 300),
   created_at            timestamptz not null default now(),
   foreign key (company_id, document_id) references public.documents (company_id, id) on delete cascade
@@ -123,6 +142,7 @@ comment on column public.document_extractions.issued_on is 'The issue or complet
 comment on column public.document_extractions.expires_on is 'The end date the worker read, as printed (issuer''s local date). Empty when the document shows none.';
 comment on column public.document_extractions.confidence is 'How sure the worker says it is: high, medium or low.';
 comment on column public.document_extractions.instructions_detected is 'True when the document contained text that tried to give instructions (a prompt-injection attempt). The reviewer is warned.';
+comment on column public.document_extractions.sensitive_numbers_visible is 'True when the worker saw an ID, license, bank, card or Social Security number on the document (it never copies it). The reviewer confirms; if true, the original is not kept.';
 comment on column public.document_extractions.notes is 'A short note from the worker for the reviewer, with long numbers removed.';
 comment on column public.document_extractions.created_at is 'When the worker finished.';
 
@@ -197,6 +217,48 @@ comment on column public.reminder_deliveries.error is 'A short error description
 comment on column public.reminder_deliveries.scheduled_for is 'When the reminder was due to go out (9:30 AM in the recipient''s time zone), stored in UTC.';
 comment on column public.reminder_deliveries.created_at is 'When the attempt was made.';
 
+-- -----------------------------------------------------------------------------
+-- document_access_log: who opened which kept original, and how
+-- -----------------------------------------------------------------------------
+create table public.document_access_log (
+  id          bigint generated always as identity primary key,
+  company_id  uuid not null references public.companies (id) on delete cascade,
+  document_id uuid not null,
+  user_id     uuid not null references auth.users (id),
+  action      text not null check (action in ('view', 'print', 'download')),
+  accessed_at timestamptz not null default now(),
+  foreign key (company_id, document_id) references public.documents (company_id, id) on delete cascade
+);
+comment on table public.document_access_log is 'Every time someone viewed, printed or downloaded a kept original (security baseline: a log of who viewed which document). Written by the server before the file is sent. Rows are never changed or deleted.';
+comment on column public.document_access_log.id is 'Running number for the entry.';
+comment on column public.document_access_log.company_id is 'The company the document belongs to.';
+comment on column public.document_access_log.document_id is 'The document that was opened.';
+comment on column public.document_access_log.user_id is 'The signed-in person who opened it.';
+comment on column public.document_access_log.action is 'view, print or download.';
+comment on column public.document_access_log.accessed_at is 'When it was opened.';
+
+create trigger document_access_log_append_only before update or delete on public.document_access_log
+  for each row execute function app.refuse_change();
+
+-- -----------------------------------------------------------------------------
+-- Self access: a person can see their own documents and statuses
+-- -----------------------------------------------------------------------------
+alter table public.subjects add column account_user_id uuid references auth.users (id) on delete set null;
+comment on column public.subjects.account_user_id is 'The signed-in account of the person this subject is (an employee) or who runs it (a food truck operator). That account can read this subject''s own documents, credentials and statuses, and nothing else of the company. Set by the company''s owner or admin after inviting the person.';
+create index subjects_account_idx on public.subjects (account_user_id) where account_user_id is not null;
+
+create function app.is_subject_self(target_subject uuid) returns boolean
+language sql stable security definer set search_path = '' as $$
+  select exists (
+    select 1 from public.subjects s
+    where s.id = target_subject
+      and s.account_user_id = (select auth.uid())
+      and s.archived_at is null
+  );
+$$;
+comment on function app.is_subject_self(uuid) is 'True when the signed-in user is linked to the given subject (it is them, or a truck they run) and the subject is not archived. Used by the "see your own records" policies.';
+grant execute on function app.is_subject_self(uuid) to authenticated;
+
 create index documents_subject_idx            on public.documents (company_id, subject_id, created_at desc);
 create index documents_status_idx             on public.documents (status, created_at);
 create index document_extractions_doc_idx     on public.document_extractions (company_id, document_id, created_at desc);
@@ -254,6 +316,7 @@ alter table public.documents             enable row level security;
 alter table public.document_extractions  enable row level security;
 alter table public.notification_contacts enable row level security;
 alter table public.reminder_deliveries   enable row level security;
+alter table public.document_access_log   enable row level security;
 
 -- documents: members read; owners/admins may update (only to review, see the
 -- column grants and the trigger). Only the server creates or deletes them.
@@ -270,11 +333,25 @@ create policy contacts_write on public.notification_contacts for all    to authe
 -- reminder_deliveries: members read. Only the server writes.
 create policy deliveries_read on public.reminder_deliveries for select to authenticated using (app.is_member(company_id));
 
+-- document_access_log: owners/admins read their company's log; a person can
+-- see who opened their own documents. Only the server writes.
+create policy access_log_read on public.document_access_log for select to authenticated using (app.can_edit(company_id));
+create policy access_log_self on public.document_access_log for select to authenticated
+  using (exists (select 1 from public.documents d where d.id = document_id and app.is_subject_self(d.subject_id)));
+
+-- "See your own records": read-only, for the person linked to a subject.
+-- These add to the member policies (Postgres allows a row if any policy does).
+create policy subjects_self_read    on public.subjects           for select to authenticated using (account_user_id = (select auth.uid()) and archived_at is null);
+create policy documents_self_read   on public.documents          for select to authenticated using (app.is_subject_self(subject_id));
+create policy credentials_self_read on public.credentials        for select to authenticated using (app.is_subject_self(subject_id));
+create policy results_self_read     on public.evaluation_results for select to authenticated using (app.is_subject_self(subject_id));
+
 -- -----------------------------------------------------------------------------
 -- Privileges. A signed-in reviewer may change only the review columns of a
 -- document; storage paths, hashes and scan results are the server's alone.
 -- -----------------------------------------------------------------------------
-revoke all on public.documents, public.document_extractions, public.notification_contacts, public.reminder_deliveries from anon;
+revoke all on public.documents, public.document_extractions, public.notification_contacts, public.reminder_deliveries, public.document_access_log from anon;
+grant select on public.document_access_log to authenticated;
 grant select                                                       on public.documents             to authenticated;
 grant update (status, reviewed_by, review_note, credential_id)     on public.documents             to authenticated;
 grant select                                                       on public.document_extractions  to authenticated;
@@ -284,9 +361,11 @@ grant select                                                       on public.rem
 -- -----------------------------------------------------------------------------
 -- STORAGE (set up in the Supabase dashboard or a later migration, not here,
 -- because the test database has no storage schema):
---   bucket "documents", private (public = false), 10 MB limit,
---   allowed types application/pdf, image/jpeg, image/png.
+--   bucket "documents", private (public = false), 11 MB limit (10 MB plus
+--   the encryption header), allowed type application/octet-stream (files
+--   are stored encrypted).
 --   No storage policies for signed-in users: only the server (service role)
---   reads or writes files. Reviewers see a file through a short-lived signed
---   URL the server creates after checking they belong to the company.
+--   reads or writes files. People see a file through a 5-minute link from
+--   our server, which checks access, logs the view, then decrypts
+--   (src/documents/access.ts).
 -- -----------------------------------------------------------------------------

@@ -7,15 +7,20 @@
  *   - photos lose their metadata before storage AND before the AI sees them
  *   - the AI's answer is only a suggestion: no credential until a person
  *     approves, and the engine shows nothing as met before that
- *   - after the decision, the original file is deleted
+ *   - a rejected or unreviewed upload's file is deleted
+ *   - an approved original is kept (encrypted) only when the rule pack says
+ *     the records must be kept, never for ID documents or when the reviewer
+ *     says an ID/account number is visible, and is deleted when the
+ *     retention period ends
  */
 import { beforeAll, describe, expect, it } from 'vitest';
 import { processUpload, receiveUpload } from '../../src/documents/pipeline.js';
-import { approveUpload, purgeUnreviewed, rejectUpload, ReviewError } from '../../src/documents/review.js';
+import { approveUpload, purgeExpiredOriginals, purgeUnreviewed, rejectUpload, ReviewError } from '../../src/documents/review.js';
+import { decryptDocument } from '../../src/documents/encryption.js';
 import { evaluate, type LoadedPack } from '../../src/engine/index.js';
 import { candidatesFor } from '../../src/extraction/candidates.js';
 import type { ReadOutcome } from '../../src/extraction/claude-reader.js';
-import { FakeDateReader, FakeScanner, InMemoryDocumentRepository, InMemoryDocumentStore, SAMPLE } from '../doubles/index.js';
+import { FakeDateReader, FakeScanner, InMemoryDocumentRepository, InMemoryDocumentStore, SAMPLE, testKeys } from '../doubles/index.js';
 import { miAfc, resultFor } from '../helpers.js';
 import { contains, makeJpeg } from './images.js';
 
@@ -36,6 +41,7 @@ const GOOD_READ: ReadOutcome = {
     expires_on: '2028-11-30',
     confidence: 'high',
     instructions_detected: false,
+    sensitive_numbers_visible: false,
     notes: null,
   },
 };
@@ -47,6 +53,7 @@ function setup(reader: ReadOutcome = GOOD_READ, scanner = new FakeScanner()) {
     store: new InMemoryDocumentStore(),
     scanner,
     reader: new FakeDateReader(reader),
+    keys: testKeys(),
   };
 }
 
@@ -134,9 +141,11 @@ describe('the human review', () => {
     source_id: 'uploaded_certificate',
   };
 
-  it('approving creates a verified credential (level 3) and deletes the original', async () => {
+  it('approving creates a verified credential (level 3) and keeps the original, encrypted', async () => {
     const { deps, document } = await pending();
-    const result = await approveUpload(deps, { documentId: document.id, reviewerUserId: REVIEWER, pack, subjectKind: 'person', values });
+    const result = await approveUpload(deps, {
+      documentId: document.id, reviewerUserId: REVIEWER, pack, subjectKind: 'person', values, sensitiveNumbersVisible: false,
+    });
     expect(result.corrected_fields).toEqual([]);
     expect(deps.repo.credentials[0]).toMatchObject({
       credential_type: 'mi-afc.dcs.cpr',
@@ -145,9 +154,65 @@ describe('the human review', () => {
       verification_level: 3,
       created_by: REVIEWER,
     });
+    // MI AFC staff records: kept until 2 years after employment ends
+    // (R 400.639(2)). The person still works here, so no end date yet.
+    expect(result).toMatchObject({ original_kept: true, retain_until: null });
     const after = (await deps.repo.getDocument(document.id))!;
-    expect(after).toMatchObject({ status: 'verified', reviewed_by: REVIEWER, credential_id: result.credential_id, storage_path: null });
-    expect(after.original_deleted_at).not.toBeNull();
+    expect(after).toMatchObject({ status: 'verified', reviewed_by: REVIEWER, credential_id: result.credential_id, encryption_key_version: 1 });
+    expect(after.retention_rule).toMatchObject({ keep: true, counted_from: { event: 'employment_end' } });
+    expect(after.original_deleted_at).toBeNull();
+
+    // What sits in storage is ciphertext: the PDF header is nowhere in it,
+    // and only the right company + document can open it.
+    const stored = deps.store.files.get(after.storage_path!)!;
+    expect(contains(stored, '%PDF')).toBe(false);
+    const opened = decryptDocument(stored, { company_id: 'company-1', document_id: document.id }, deps.keys);
+    expect(new TextDecoder().decode(opened.subarray(0, 4))).toBe('%PDF');
+    expect(() => decryptDocument(stored, { company_id: 'company-2', document_id: document.id }, deps.keys)).toThrow();
+  });
+
+  it('never keeps the original when the reviewer says an ID or account number is visible', async () => {
+    const { deps, document } = await pending();
+    const result = await approveUpload(deps, {
+      documentId: document.id, reviewerUserId: REVIEWER, pack, subjectKind: 'person', values, sensitiveNumbersVisible: true,
+    });
+    expect(result.original_kept).toBe(false);
+    expect(await deps.repo.getDocument(document.id)).toMatchObject({ status: 'verified', storage_path: null });
+    expect(deps.store.files.size).toBe(0);
+  });
+
+  it("never keeps a driver's license image (the rule pack says keep: false)", async () => {
+    const { deps, document } = await pending();
+    const result = await approveUpload(deps, {
+      documentId: document.id,
+      reviewerUserId: REVIEWER,
+      pack,
+      subjectKind: 'person',
+      values: { ...values, credential_type: 'mi-afc.driver.license', issuer_name: 'Michigan Secretary of State', issued_on: '2024-03-01', expires_on: '2028-03-01' },
+      sensitiveNumbersVisible: false,
+    });
+    expect(result.original_kept).toBe(false);
+    expect(deps.store.files.size).toBe(0);
+  });
+
+  it('deletes a kept original once the retention period is over', async () => {
+    const { deps, document } = await pending();
+    await approveUpload(deps, { documentId: document.id, reviewerUserId: REVIEWER, pack, subjectKind: 'person', values, sensitiveNumbersVisible: false });
+
+    // Still employed: nothing to delete.
+    expect(await purgeExpiredOriginals(deps)).toBe(0);
+    expect(deps.store.files.size).toBe(1);
+
+    // Employment ends Jun 30, 2026 -> keep through Jun 30, 2028.
+    deps.repo.events.set('person-1|employment_end', '2026-06-30');
+    const onLastDay = { ...deps, now: () => new Date('2028-06-30T16:00:00Z') };
+    expect(await purgeExpiredOriginals(onLastDay)).toBe(0);
+    expect((await deps.repo.getDocument(document.id))!.retain_until).toBe('2028-06-30');
+    expect(deps.store.files.size).toBe(1);
+
+    const dayAfter = { ...deps, now: () => new Date('2028-07-01T16:00:00Z') };
+    expect(await purgeExpiredOriginals(dayAfter)).toBe(1);
+    expect(await deps.repo.getDocument(document.id)).toMatchObject({ storage_path: null });
     expect(deps.store.files.size).toBe(0);
   });
 
@@ -159,6 +224,7 @@ describe('the human review', () => {
       pack,
       subjectKind: 'person',
       values: { ...values, expires_on: '2028-10-31' },
+      sensitiveNumbersVisible: false,
     });
     expect(result.corrected_fields).toEqual(['expires_on']);
   });
@@ -173,7 +239,7 @@ describe('the human review', () => {
     // Before review: the upload is not a credential, so CPR is missing.
     expect(resultFor(evaluate(pack, { ...facts, credentials: [] }), 'mi-afc.dcs.cpr').status).toBe('missing');
 
-    await approveUpload(deps, { documentId: document.id, reviewerUserId: REVIEWER, pack, subjectKind: 'person', values });
+    await approveUpload(deps, { documentId: document.id, reviewerUserId: REVIEWER, pack, subjectKind: 'person', values, sensitiveNumbersVisible: false });
     const credentials = deps.repo.credentials.map((c) => ({ ...c, replaced_by: null }));
     expect(resultFor(evaluate(pack, { ...facts, credentials }), 'mi-afc.dcs.cpr').status).toBe('met');
   });
@@ -181,7 +247,7 @@ describe('the human review', () => {
   it('refuses values the rule pack does not allow', async () => {
     const { deps, document } = await pending();
     const approve = (v: Partial<typeof values>) =>
-      approveUpload(deps, { documentId: document.id, reviewerUserId: REVIEWER, pack, subjectKind: 'person', values: { ...values, ...v } });
+      approveUpload(deps, { documentId: document.id, reviewerUserId: REVIEWER, pack, subjectKind: 'person', values: { ...values, ...v }, sensitiveNumbersVisible: false });
     await expect(approve({ credential_type: 'made.up.type' })).rejects.toThrow(/not a credential type/);
     await expect(approve({ source_id: 'nowhere' })).rejects.toThrow(/not an evidence source/);
     await expect(approve({ source_id: 'staff_file' })).rejects.toThrow(/No requirement accepts/);
@@ -193,7 +259,7 @@ describe('the human review', () => {
 
   it('needs a person, and only decides an upload once', async () => {
     const { deps, document } = await pending();
-    const args = { documentId: document.id, pack, subjectKind: 'person', values };
+    const args = { documentId: document.id, pack, subjectKind: 'person', values, sensitiveNumbersVisible: false };
     await expect(approveUpload(deps, { ...args, reviewerUserId: '' })).rejects.toThrow(ReviewError);
     await rejectUpload(deps, { documentId: document.id, reviewerUserId: REVIEWER, reason: 'Wrong person on the card.' });
     await expect(approveUpload(deps, { ...args, reviewerUserId: REVIEWER })).rejects.toThrow(/Only an upload awaiting review/);

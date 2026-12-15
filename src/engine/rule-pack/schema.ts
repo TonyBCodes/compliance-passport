@@ -312,6 +312,44 @@ const linkTypeSchema = z.strictObject({
 });
 
 // ---------------------------------------------------------------------------
+// Document retention: how long an uploaded original is kept (phase 2)
+// ---------------------------------------------------------------------------
+
+/**
+ * How long to keep the original file of an approved upload, so it can be
+ * shown or printed for an inspection, and when to delete it.
+ *
+ * Why it is in the rule pack: record-keeping periods are set by the
+ * regulator (e.g. Michigan AFC: staff records 2 years after employment
+ * ends, R 400.639(2)), so they are rules, and rules are data (house rule
+ * 3). Some documents must never be kept at all (house rule 5: driver's
+ * license images, background-check reports), and the pack says so too.
+ *
+ *   keep: true
+ *     period        how long, e.g. { years: 2 }
+ *     counted_from  "document_date": from the document's issue date (or the
+ *                   day it was approved, if it has none)
+ *                   { event: <id> }: from an event, e.g. employment_end.
+ *                   Until that event is recorded, the file is kept.
+ *     citation      the record-keeping rule
+ *   keep: false
+ *     reason        why the original is deleted right after review
+ *
+ * When neither the requirement nor the pack says anything, the original is
+ * deleted right after review: holding less is the safe default.
+ */
+const documentRetentionSchema = z.discriminatedUnion('keep', [
+  z.strictObject({
+    keep: z.literal(true),
+    period: periodSchema,
+    counted_from: z.union([z.literal('document_date'), z.strictObject({ event: id })]),
+    citation: z.string(),
+  }),
+  z.strictObject({ keep: z.literal(false), reason: z.string() }),
+]);
+export type DocumentRetention = z.infer<typeof documentRetentionSchema>;
+
+// ---------------------------------------------------------------------------
 // Requirements
 // ---------------------------------------------------------------------------
 
@@ -339,6 +377,8 @@ const requirementSchema = z.strictObject({
   citation: z.string(),
   source_origin: z.string().optional(),
   record_retention: z.string().optional(),
+  // Overrides the pack's document_retention for this requirement's uploads.
+  document_retention: documentRetentionSchema.optional(),
   notes: z.string().optional(),
   // Every gap must be closed before the pack can be marked "verified".
   gaps: z.array(z.string()).default([]),
@@ -378,6 +418,8 @@ export const rulePackSchema = z.strictObject({
     days_before: z.array(z.number().int().nonnegative()).min(1),
     send_time_local: z.string().regex(/^\d{2}:\d{2}$/, 'write a time like 09:30'),
   }),
+  // Default document retention per subject kind, e.g. { person: {...} }.
+  document_retention: z.record(id, documentRetentionSchema).default({}),
   requirements: z.array(requirementSchema).min(1),
 });
 

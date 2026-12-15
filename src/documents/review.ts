@@ -10,13 +10,19 @@
  *   same rule (app.guard_document_review), so even a bug here could not
  *   let the server approve on its own.
  *
- * AFTER THE DECISION
- *   The original file is deleted straight away, whether approved or
- *   rejected (security baseline: keep documents only as long as needed to
- *   prove a credential; project decision: delete originals). The credential
- *   row keeps the dates, the issuer, who approved it and when; the
- *   documents row keeps the file's fingerprint (sha256) as proof of what
- *   was reviewed.
+ * AFTER THE DECISION (owner decision, Dec 14, 2026 ET: keep originals so
+ * they can be shown and printed for inspections)
+ *   - Approved: the original is KEPT, encrypted, for as long as the rule
+ *     pack's document_retention says (Michigan AFC staff records: 2 years
+ *     after employment ends), then deleted by purgeExpiredOriginals.
+ *     It is deleted straight away instead when the pack says never to keep
+ *     that kind of document (driver's license images, background-check
+ *     reports: house rule 5), or when the reviewer reports that an ID or
+ *     account number is visible on it (then a covered copy can be uploaded).
+ *   - Rejected: the original is deleted straight away.
+ *   The credential row keeps the dates, the issuer, who approved it and
+ *   when; the documents row keeps the file's fingerprint (sha256) as proof
+ *   of what was reviewed, even after the file is gone.
  *
  * IN PRODUCTION
  *   The approve/reject updates run as the signed-in reviewer (so row-level
@@ -24,8 +30,8 @@
  *   and clearing storage_path run as the server, because reviewers have no
  *   access to storage or to that column.
  */
-import { isIsoDate } from '../engine/dates.js';
-import type { LoadedPack } from '../engine/index.js';
+import { isIsoDate, todayIn } from '../engine/dates.js';
+import { documentRetentionFor, retainUntil, type LoadedPack } from '../engine/index.js';
 import { candidatesFor } from '../extraction/candidates.js';
 import type { DocumentRecord, DocumentRepository, DocumentStore } from './ports.js';
 
@@ -46,6 +52,12 @@ export interface ReviewDeps {
   store: DocumentStore;
   now?: () => Date;
 }
+
+/**
+ * Dates for retention are counted in UTC. At worst a file is deleted a few
+ * hours later than the exact local day, which is the safe direction.
+ */
+const RETENTION_ZONE = 'UTC';
 
 /** "Reviewed by a person" in the pack's verification levels (schema.ts). */
 const REVIEWED_BY_PERSON = 3;
@@ -148,9 +160,15 @@ export async function approveUpload(
     pack: LoadedPack;
     subjectKind: string;
     values: ReviewedValues;
+    /**
+     * The reviewer's answer to "Is a Social Security, driver's license,
+     * state ID, bank or card number visible on this document?" (the AI's
+     * guess pre-fills it). true = the original is not kept.
+     */
+    sensitiveNumbersVisible: boolean;
     note?: string;
   },
-): Promise<{ credential_id: string; corrected_fields: string[] }> {
+): Promise<{ credential_id: string; corrected_fields: string[]; original_kept: boolean; retain_until: string | null }> {
   const doc = await loadPendingDocument(deps.repo, args.documentId, args.reviewerUserId);
   const level = checkReviewedValues(args.pack, args.subjectKind, args.values);
 
@@ -180,8 +198,21 @@ export async function approveUpload(
     review_note: args.note ?? null,
     credential_id,
   });
-  await deleteOriginal(deps, doc);
-  return { credential_id, corrected_fields };
+
+  // Keep the original for inspections, or delete it now? (see the top of this file)
+  const rule = documentRetentionFor(args.pack, args.subjectKind, args.values.credential_type);
+  if (!rule.keep || args.sensitiveNumbersVisible) {
+    await deleteOriginal(deps, doc);
+    return { credential_id, corrected_fields, original_kept: false, retain_until: null };
+  }
+  const now = deps.now?.() ?? new Date();
+  const until = retainUntil(rule, {
+    issued_on: args.values.issued_on,
+    approved_on: todayIn(RETENTION_ZONE, now),
+    event_on: typeof rule.counted_from === 'object' ? await deps.repo.subjectEventDate(doc.subject_id, rule.counted_from.event) : null,
+  });
+  await deps.repo.updateDocument(doc.id, { retention_rule: rule, retain_until: until });
+  return { credential_id, corrected_fields, original_kept: true, retain_until: until };
 }
 
 /**
@@ -201,6 +232,36 @@ export async function rejectUpload(
     rejection_reason: args.reason.slice(0, 300),
   });
   await deleteOriginal(deps, doc);
+}
+
+/**
+ * purgeExpiredOriginals — deletes kept originals whose retention period is over.
+ *
+ * Takes: the dependencies. Returns: how many originals were deleted.
+ * Run daily by the scheduler. For a rule counted from an event (e.g.
+ * employment_end), it also checks whether that event has now been
+ * recorded and, if so, sets the deletion date. A file whose rule is
+ * missing or says "don't keep" is deleted (fail towards holding less).
+ */
+export async function purgeExpiredOriginals(deps: ReviewDeps): Promise<number> {
+  const today = todayIn(RETENTION_ZONE, deps.now?.() ?? new Date());
+  let deleted = 0;
+  for (const doc of await deps.repo.listKeptOriginals()) {
+    const rule = doc.retention_rule;
+    let until = doc.retain_until;
+    if (rule?.keep && until === null && typeof rule.counted_from === 'object') {
+      const eventOn = await deps.repo.subjectEventDate(doc.subject_id, rule.counted_from.event);
+      if (!eventOn) continue; // e.g. still employed: keep
+      until = retainUntil(rule, { issued_on: null, approved_on: today, event_on: eventOn });
+      await deps.repo.updateDocument(doc.id, { retain_until: until });
+    }
+    // "Keep until" includes that day; delete from the day after.
+    if (!rule?.keep || (until !== null && until < today)) {
+      await deleteOriginal(deps, doc);
+      deleted += 1;
+    }
+  }
+  return deleted;
 }
 
 /**
