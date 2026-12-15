@@ -1,0 +1,66 @@
+/*
+ * globals.css — site-wide styles.
+ *
+ * Tailwind does most styling through class names in the page code. This
+ * file sets the brand colors (so they can be changed in one place), the
+ * fonts, and a few small effects Tailwind has no class for: the soft
+ * "aurora" glow behind the hero, the faint grid, and the scrolling strip.
+ */
+@import 'tailwindcss';
+
+/* Brand colors and fonts. Change these to re-skin the whole site. */
+@theme {
+  --color-ink: #0b1020;          /* near-black text */
+  --color-brand: #4f46e5;        /* main brand color (indigo) */
+  --color-brand-2: #0ea5a4;      /* second brand color (teal) */
+  --color-warm: #f59e0b;         /* warm accent (amber) */
+  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, monospace;
+}
+
+html { scroll-behavior: smooth; }
+body { @apply bg-white text-ink antialiased; }
+
+/* Gradient text used for the highlighted words in the headline. */
+.text-gradient {
+  background: linear-gradient(100deg, var(--color-brand) 10%, var(--color-brand-2) 60%, var(--color-warm) 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* Soft colored glow behind the hero. Three blurred blobs drift slowly. */
+.aurora { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.aurora::before, .aurora::after, .aurora > span {
+  content: ''; position: absolute; border-radius: 9999px; filter: blur(80px); opacity: .45;
+  animation: drift 18s ease-in-out infinite alternate;
+}
+.aurora::before { width: 520px; height: 520px; background: #a5b4fc; top: -120px; left: -80px; }
+.aurora::after  { width: 460px; height: 460px; background: #99f6e4; top: 40px; right: -100px; animation-delay: -6s; }
+.aurora > span  { width: 380px; height: 380px; background: #fde68a; bottom: -160px; left: 35%; animation-delay: -12s; }
+@keyframes drift { to { transform: translate3d(40px, 30px, 0) scale(1.08); } }
+
+/* Faint grid lines that fade out toward the edges. */
+.grid-bg {
+  background-image:
+    linear-gradient(to right, rgb(15 23 42 / .05) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(15 23 42 / .05) 1px, transparent 1px);
+  background-size: 48px 48px;
+  mask-image: radial-gradient(ellipse at center, black 40%, transparent 75%);
+}
+
+/* The endless scrolling strip of "what we track". The list is printed twice
+   so the loop is seamless. */
+.marquee { mask-image: linear-gradient(to right, transparent, black 10%, black 90%, transparent); }
+.marquee-track { display: flex; width: max-content; animation: marquee 40s linear infinite; }
+@keyframes marquee { to { transform: translateX(-50%); } }
+
+/* Gentle float for the hero card. */
+.float { animation: float 7s ease-in-out infinite; }
+@keyframes float { 50% { transform: translateY(-10px); } }
+
+/* Respect people who ask their device for less motion. */
+@media (prefers-reduced-motion: reduce) {
+  .aurora::before, .aurora::after, .aurora > span, .marquee-track, .float { animation: none; }
+  html { scroll-behavior: auto; }
+}

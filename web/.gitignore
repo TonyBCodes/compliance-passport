@@ -1,0 +1,9 @@
+# Build output and installed packages for the website
+node_modules/
+.next/
+next-env.d.ts
+*.tsbuildinfo
+# Local secrets: never commit these (house rule 6)
+.env
+.env.*
+!.env.example
