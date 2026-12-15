@@ -20,7 +20,19 @@ Full reasoning and costs: https://claude.ai/artifact/HCHBmLmUZastyXEVS1JXqx
 
 ## Folders
 
-- `rule-packs/` — one folder per pack, e.g. `us-mi-afc/` (Michigan adult foster care).
-- `docs/` — design notes.
+- `rule-packs/` — one folder per pack, e.g. `us-mi-afc/` (Michigan adult foster care)
+  and `us-pa-phl-food-truck/` (Philadelphia food trucks).
+- `src/engine/` — the engine: rule-pack schema and loader, and the evaluator.
+- `supabase/migrations/` — the database schema, with row-level security.
+- `tests/` — engine tests and the row-level security tests.
+- `company-policies/` — example company policy: one company's own choices, kept out of the rule packs.
+- `docs/` — design notes. Start with `docs/engine-v1.md`.
 
-The engine, database and app folders are added in phase 1.
+## Running the checks
+
+```
+npm ci
+npm run check-packs   # every rule pack against the schema
+npm run typecheck
+npm test
+```

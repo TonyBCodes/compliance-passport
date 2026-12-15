@@ -1,0 +1,562 @@
+# =============================================================================
+# Compliance Passport rule pack: Michigan Adult Foster Care (AFC), staff + home
+# Version 0.3.0-draft, Tuesday, Dec 15, 2026 (US Eastern)
+#
+# WHAT CHANGED FROM v0.2
+#   No rule changed. v0.2 (the file next to this one) was written for people
+#   to read. v0.3 says the same things in "format version 1", the strict
+#   format the engine can check and run (see src/engine/rule-pack/schema.ts).
+#   Where v0.2 used a phrase like "before_working_independently", v0.3 names
+#   the event the engine measures from. Every open question ("gap") from v0.2
+#   is kept on its requirement. v0.2 stays as the research record.
+#
+#   Two places where turning words into data forced a choice. Both are
+#   flagged as gaps for the owner:
+#     1. "Specially certified staff" is worked out from data: staff linked
+#        to a home whose specially_certified flag is true, instead of a role
+#        someone ticks by hand.
+#     2. Emergency drills "each shift" became three requirements (one per
+#        shift) combined in a bundle, so a missing night-shift drill shows up.
+#
+# WHERE THE RULES CAME FROM: see the header of mi-afc-staff-v0.2.yaml.
+# Nothing here is legal advice. Every gap must be answered before customers
+# rely on this pack.
+# =============================================================================
+
+format_version: 1
+
+pack:
+  id: us-mi-afc
+  name: Michigan Adult Foster Care (staff and home)
+  version: 0.3.0-draft
+  status: draft
+  jurisdiction:
+    country: US
+    region: MI
+  # Most of Michigan is Eastern time. Four Upper Peninsula counties
+  # (Gogebic, Iron, Dickinson, Menominee) are Central; a home there should
+  # use its own zone when working out "today".
+  time_zone: America/Detroit
+  regulator: Michigan LARA, Bureau of Community and Health Systems (BCHS)
+  last_reviewed: 2026-12-14
+  notes: >-
+    Requirement content is the same in all 83 counties (owner's CSV). Some
+    counties issue their own version of a certification (owner, Dec 14,
+    2026). Which ones is not known yet, so every requirement is treated as
+    state-wide; per-county records need model v1 change 8.
+
+# -----------------------------------------------------------------------------
+# SUBJECTS: the kinds of things that hold credentials in this pack, and the
+# attributes rules can test.
+# -----------------------------------------------------------------------------
+subject_kinds:
+  person:
+    description: A worker, licensee or administrator.
+    attributes:
+      roles:
+        type: list
+        description: >-
+          What the person does. Everyone is staff; add the roles that apply.
+          One person can hold several roles.
+        values:
+          - direct_care_staff          # personal care, supervision or protection
+          - medication_staff           # supervises residents taking medication
+          - licensee_or_administrator  # holds the license or runs the home
+          - transportation_driver      # drives residents (not direct care)
+  home:
+    description: One licensed AFC home.
+    attributes:
+      specially_certified:
+        type: boolean
+        description: >-
+          True when the home is specially certified to serve residents with
+          developmental disabilities or mental illness (R 400.707).
+
+# How subjects relate. Conditions can look across a link.
+link_types:
+  works_at:
+    from: person
+    to: home
+    description: The person is assigned to work at this home.
+
+# -----------------------------------------------------------------------------
+# EVENTS: dated things that happen to a subject. Due dates are measured from
+# these (model v1 change 3). The operator records them in the app.
+# -----------------------------------------------------------------------------
+events:
+  hire:
+    subject_kind: person
+    description: First day of employment.
+  start_independent_work:
+    subject_kind: person
+    description: First shift working without direct supervision.
+  start_supervising_medication:
+    subject_kind: person
+    description: First day the person supervises residents taking medication.
+  become_licensee_or_administrator:
+    subject_kind: person
+    description: Date the person became the licensee or the home's administrator.
+  start_operating:
+    subject_kind: home
+    description: Date the home opened, or the date it was added to the app.
+
+# -----------------------------------------------------------------------------
+# EVIDENCE SOURCES (model v1 change 4): where proof lives and the highest
+# verification level it can reach. Level 4 "Confirmed with the source" needs
+# a check against the source itself.
+# -----------------------------------------------------------------------------
+sources:
+  - id: staff_file
+    description: Training or instruction record the home keeps in the staff file.
+    held_by: operator
+    public: false
+    max_verification_level: 3
+  - id: uploaded_certificate
+    description: A card, certificate or signed statement the person uploads.
+    held_by: subject
+    public: false
+    max_verification_level: 3
+  - id: lara_cpr_provider_list
+    description: >-
+      LARA's list of accepted CPR providers. A match on the issuer (and an
+      in-person skills test for online courses) confirms the card's source.
+      The list's current location still needs checking.
+    held_by: registry
+    public: true
+    max_verification_level: 4
+  - id: lara_facility_lookup
+    description: LARA's public search of licensed facilities.
+    held_by: registry
+    public: true
+    max_verification_level: 4
+  - id: mi_workforce_background_check
+    description: >-
+      Michigan Workforce Background Check results. Security baseline: store
+      only the status and the date, never the report.
+    held_by: registry
+    public: false
+    consent_required: true
+    max_verification_level: 4
+
+# Reminder tiers settled by the owner on Dec 14, 2026: 30, 14, 7 and 1 day
+# before, plus on expiry (0). Sent at 9:30 a.m. local time.
+reminders:
+  days_before: [30, 14, 7, 1, 0]
+  send_time_local: "09:30"
+
+requirements:
+
+  # --- Group A: core direct care training, R 400.629(5) ----------------------
+  # Must be done before working independently. The rule gives no refresh
+  # interval for most of these; the owner said one-time stays one-time.
+
+  - id: mi-afc.dcs.reporting
+    name: Reporting requirements
+    subject_kind: person
+    applies_if: { fact: subject.roles, equals: direct_care_staff }
+    due: { event: start_independent_work }
+    validity: { kind: one_time }
+    evidence: { description: Training record in staff file, sources: [staff_file, uploaded_certificate] }
+    citation: R 400.629(5)(a)
+    source_origin: csv
+
+  - id: mi-afc.dcs.first_aid
+    name: First aid
+    subject_kind: person
+    applies_if: { fact: subject.roles, equals: direct_care_staff }
+    due: { event: start_independent_work }
+    # The card carries its own end date. No state or county period has been
+    # found yet, so the pack sets no fallback. A company can set its own in
+    # its company policy (see company-policies/).
+    validity: { kind: document_expiry }
+    evidence: { description: First aid card or certificate, sources: [uploaded_certificate] }
+    citation: R 400.629(5)(b); standards in R 400.629(6)
+    source_origin: csv
+    gaps:
+      - >-
+        Rule requires "nationally recognized standards" and a "current" record
+        but sets no interval. Owner (Dec 14, 2026): renewal periods are
+        usually set by the state or county. Find the Michigan or county rule
+        and put its period here as the fallback.
+
+  - id: mi-afc.dcs.cpr
+    name: CPR, including a hands-on demonstration
+    subject_kind: person
+    applies_if: { fact: subject.roles, equals: direct_care_staff }
+    due: { event: start_independent_work }
+    validity: { kind: document_expiry }
+    evidence:
+      description: CPR card showing an in-person skills check
+      sources: [uploaded_certificate, lara_cpr_provider_list]
+    citation: R 400.629(5)(c); standards in R 400.629(6)
+    source_origin: csv
+    notes: >-
+      Check the issuer against LARA's accepted CPR providers, and that an
+      online course had an in-person skills test. A match is level 4.
+    gaps:
+      - >-
+        Same as first aid: no interval found in the rule yet. Find the state
+        or county period (owner says one usually exists).
+      - Confirm LARA's accepted-provider list is still current.
+
+  - id: mi-afc.dcs.personal_care
+    name: Personal care, supervision, and protection
+    subject_kind: person
+    applies_if: { fact: subject.roles, equals: direct_care_staff }
+    due: { event: start_independent_work }
+    validity: { kind: one_time }
+    evidence: { description: Training record in staff file, sources: [staff_file, uploaded_certificate] }
+    citation: R 400.629(5)(d)
+    source_origin: csv
+
+  - id: mi-afc.dcs.resident_rights
+    name: Resident rights
+    subject_kind: person
+    applies_if: { fact: subject.roles, equals: direct_care_staff }
+    due: { event: start_independent_work }
+    validity: { kind: one_time }
+    evidence: { description: Training record in staff file, sources: [staff_file, uploaded_certificate] }
+    citation: R 400.629(5)(e)
+    source_origin: csv
+
+  - id: mi-afc.dcs.safety_fire
+    name: Safety and fire prevention
+    subject_kind: person
+    applies_if: { fact: subject.roles, equals: direct_care_staff }
+    due: { event: start_independent_work }
+    validity: { kind: one_time }
+    evidence: { description: Training record in staff file, sources: [staff_file, uploaded_certificate] }
+    citation: R 400.629(5)(f)
+    source_origin: csv
+
+  - id: mi-afc.dcs.communicable_disease
+    name: Prevention and containment of communicable diseases
+    subject_kind: person
+    applies_if: { fact: subject.roles, equals: direct_care_staff }
+    due: { event: start_independent_work }
+    validity: { kind: one_time }
+    evidence: { description: Training record in staff file, sources: [staff_file, uploaded_certificate] }
+    citation: R 400.629(5)(g)
+    source_origin: csv
+
+  - id: mi-afc.dcs.food_safety
+    name: Food safety (storage, preparation, distribution, serving)
+    subject_kind: person
+    applies_if: { fact: subject.roles, equals: direct_care_staff }
+    due: { event: start_independent_work }
+    validity: { kind: one_time }
+    evidence: { description: Training record in staff file, sources: [staff_file, uploaded_certificate] }
+    citation: R 400.629(5)(h)
+    source_origin: csv
+
+  - id: mi-afc.dcs.nutrition
+    name: Nutrition and special diets
+    subject_kind: person
+    applies_if: { fact: subject.roles, equals: direct_care_staff }
+    due: { event: start_independent_work }
+    validity: { kind: one_time }
+    evidence: { description: Training record in staff file, sources: [staff_file, uploaded_certificate] }
+    citation: R 400.629(5)(i)
+    source_origin: csv
+
+  # --- Group B: specially certified homes, R 400.707(1) ----------------------
+  # Applies to direct care staff who work at a home whose
+  # specially_certified flag is true. The engine looks across the works_at
+  # link to check the home. Owner (Dec 14, 2026): direct care workers need
+  # all of these; other jobs (for example a transportation driver) do not.
+
+  - id: mi-afc.scs.intro_role
+    name: Introduction to community residential services and the direct care role
+    subject_kind: person
+    applies_if:
+      all:
+        - { fact: subject.roles, equals: direct_care_staff }
+        - { fact: related.works_at.specially_certified, equals: true }
+    due: { event: start_independent_work }
+    validity: { kind: one_time }
+    evidence: { description: Training record in staff file, sources: [staff_file, uploaded_certificate] }
+    citation: R 400.707(1)(a)
+    source_origin: csv
+    notes: >-
+      v0.2 called this role "staff in a specially certified home". The owner
+      confirmed on Dec 14, 2026 that it means direct care staff there.
+
+  - id: mi-afc.scs.plans_of_service
+    name: Understanding and carrying out individual plans of service
+    subject_kind: person
+    applies_if:
+      all:
+        - { fact: subject.roles, equals: direct_care_staff }
+        - { fact: related.works_at.specially_certified, equals: true }
+    due: { event: start_independent_work }
+    validity: { kind: one_time }
+    evidence: { description: Training record in staff file, sources: [staff_file, uploaded_certificate] }
+    citation: R 400.707(1)(b)
+    source_origin: csv
+
+  - id: mi-afc.scs.special_needs
+    name: Special needs of residents with DD or MI, specific to the home
+    subject_kind: person
+    applies_if:
+      all:
+        - { fact: subject.roles, equals: direct_care_staff }
+        - { fact: related.works_at.specially_certified, equals: true }
+    due: { event: start_independent_work }
+    validity: { kind: one_time }
+    evidence: { description: Training record in staff file, sources: [staff_file, uploaded_certificate] }
+    citation: R 400.707(1)(c)
+    source_origin: csv
+    gaps:
+      - >-
+        "Specific to the facility" means a worker who moves to another home
+        may need this again. Scoping a record to one home needs model v1
+        change 8; until then one record covers every home.
+
+  - id: mi-afc.scs.mh_code_rights
+    name: Rights under the Mental Health Code, including resident orientation
+    subject_kind: person
+    applies_if:
+      all:
+        - { fact: subject.roles, equals: direct_care_staff }
+        - { fact: related.works_at.specially_certified, equals: true }
+    due: { event: start_independent_work }
+    validity: { kind: one_time }
+    evidence: { description: Training record in staff file, sources: [staff_file, uploaded_certificate] }
+    citation: R 400.707(1)(d)
+    source_origin: csv
+
+  - id: mi-afc.scs.non_aversive
+    name: Non-aversive techniques for challenging behavior
+    subject_kind: person
+    applies_if:
+      all:
+        - { fact: subject.roles, equals: direct_care_staff }
+        - { fact: related.works_at.specially_certified, equals: true }
+    due: { event: start_independent_work }
+    validity: { kind: one_time }
+    evidence: { description: Training record in staff file, sources: [staff_file, uploaded_certificate] }
+    citation: R 400.707(1)(e)
+    source_origin: csv
+
+  # --- Group C: medication ---------------------------------------------------
+
+  - id: mi-afc.med.administration
+    name: Medication administration training
+    subject_kind: person
+    applies_if: { fact: subject.roles, equals: medication_staff }
+    due: { event: start_supervising_medication }
+    validity: { kind: one_time }
+    evidence:
+      description: Training record plus LARA medication skills checklist
+      sources: [staff_file, uploaded_certificate]
+    citation: R 400.675(4)(a)
+    source_origin: csv
+    notes: The owner's company policy renews this every 365 days (policy, not law).
+    gaps:
+      - >-
+        Rule sets no renewal. Some vendors print an end date on the
+        certificate. Ask what the owner's homes do.
+
+  # --- Group D: all staff ----------------------------------------------------
+
+  - id: mi-afc.all.emergency_instruction
+    name: Emergency plan duties, fire alarm, and fire equipment instruction
+    subject_kind: person
+    due: { event: hire }
+    # Once in each calendar quarter: an instruction on Feb 3 counts through
+    # Mar 31.
+    validity: { kind: calendar_period, period: quarter }
+    evidence: { description: Dated sign-in or instruction record, sources: [staff_file] }
+    citation: R 400.619(7)
+    source_origin: csv
+    record_retention: 2 years
+
+  # --- Group E: licensee and administrator, R 400.627 ------------------------
+
+  - id: mi-afc.admin.annual_training
+    name: Annual training, 16 hours or 6 college credit hours
+    subject_kind: person
+    applies_if: { fact: subject.roles, equals: licensee_or_administrator }
+    due: { event: become_licensee_or_administrator, plus: { years: 1 } }
+    validity:
+      kind: hour_total
+      target_hours: 16
+      period: calendar_year
+      note: Or 6 college credit hours, or a combination.
+    evidence:
+      description: Certificates or transcripts adding up to the target
+      sources: [uploaded_certificate]
+    citation: R 400.627(1)
+    source_origin: csv
+    gaps:
+      - >-
+        Calendar year (Jan 1 to Dec 31) is the owner's working assumption,
+        not confirmed against the rule. Training must be
+        "department-accepted"; what counts needs checking.
+
+  - id: mi-afc.admin.new_provider
+    name: AFC New Provider Training
+    subject_kind: person
+    applies_if: { fact: subject.roles, equals: licensee_or_administrator }
+    due: { event: become_licensee_or_administrator, plus: { months: 6 } }
+    validity: { kind: one_time }
+    evidence: { description: Completion certificate, sources: [uploaded_certificate] }
+    citation: R 400.627(2)
+    source_origin: csv
+    notes: A documented earlier completion counts; upload that certificate.
+
+  # --- Group F: staff record items not in the CSV (from the ruleset) ---------
+
+  - id: mi-afc.all.health_statement
+    name: Physician statement of physical health
+    subject_kind: person
+    due: { event: hire, plus: { days: 30 } }
+    validity: { kind: one_time }
+    evidence: { description: Signed statement from a physician or designee, sources: [uploaded_certificate] }
+    citation: R 400.631(2)
+    source_origin: ruleset_check
+
+  - id: mi-afc.all.annual_health_review
+    name: Annual health status review
+    subject_kind: person
+    due: { event: hire, plus: { years: 1 } }
+    validity: { kind: fixed_period, period: { years: 1 } }
+    evidence: { description: Health review record, sources: [staff_file, uploaded_certificate] }
+    citation: R 400.631(4)
+    source_origin: ruleset_check
+    record_retention: 2 years
+    gaps:
+      - Confirm who performs it and what form it takes.
+
+  - id: mi-afc.all.communicable_disease_screen
+    name: Baseline communicable disease screening at hire
+    subject_kind: person
+    due: { event: hire }
+    validity: { kind: one_time }
+    evidence: { description: Screening result, sources: [uploaded_certificate] }
+    citation: R 400.631(5)
+    source_origin: ruleset_check
+    notes: The owner's company policy repeats a TB test every 365 days (policy, not law).
+    gaps:
+      - >-
+        The rule text read does not name a test (for example TB). Ask what
+        the owner's homes use.
+
+  - id: mi-afc.all.staff_record
+    name: Staff record contents
+    subject_kind: person
+    due: { event: hire }
+    validity: { kind: one_time }
+    evidence:
+      description: >-
+        Proof of age (18+, limited exceptions for 16-17), at least 2
+        reference checks or attempts, copy of any professional license, a
+        driver's license check if the person drives residents, and receipt
+        of personnel policies and job description.
+      sources: [staff_file]
+    citation: R 400.639; age in R 400.629(1)-(2)
+    source_origin: ruleset_check
+    record_retention: 2 years after the person leaves
+    gaps:
+      - >-
+        The driver's license is now its own requirement
+        (mi-afc.driver.license). Confirm whether drivers need anything else,
+        such as a driving record check or insurance.
+
+  - id: mi-afc.driver.license
+    name: Valid driver's license
+    subject_kind: person
+    applies_if: { fact: subject.roles, equals: transportation_driver }
+    due: { event: hire }
+    # The date on the card wins. The owner's old data had 7 years; Michigan
+    # is usually 4, so no fallback is guessed.
+    validity: { kind: document_expiry }
+    evidence:
+      description: >-
+        Driver's license. Security baseline: keep only the end date, a keyed
+        hash and the last 4 digits; delete the image after matching.
+      sources: [uploaded_certificate]
+    citation: R 400.639 (copy of driver's license for staff who drive residents)
+    source_origin: owner_confirmed
+    notes: Role and credential confirmed by the owner on Dec 14, 2026 (Arvon data).
+
+  - id: mi-afc.all.background_check
+    name: Criminal background check (fingerprints)
+    subject_kind: person
+    due: { event: hire }
+    validity: { kind: unknown }
+    evidence:
+      description: Status and date of the check only, never the report
+      sources: [mi_workforce_background_check, uploaded_certificate]
+    citation: Not found in the ruleset text read. Likely the AFC Licensing Act, section 34b.
+    source_origin: owner_knowledge_needed
+    notes: The owner's company policy repeats this every 730 days (policy, not law).
+    gaps:
+      - >-
+        Adult staff checks likely come from the Act, not these rules. Due
+        date (assumed: by hire) and renewal must be confirmed before launch.
+
+  # --- Requirements for homes ------------------------------------------------
+
+  - id: mi-afc.home.license
+    name: AFC home license
+    subject_kind: home
+    due: { immediately: true }
+    # Owner, Dec 14, 2026: renews annually, set by the state. The date on the
+    # license wins; one year is used only if the license shows no date.
+    validity: { kind: document_expiry, fallback: { years: 1 } }
+    evidence: { description: License certificate, sources: [uploaded_certificate, lara_facility_lookup] }
+    citation: AFC Licensing Act (license types and term not yet researched)
+    source_origin: afc_systems_design
+    gaps:
+      - License types (family, small group, large group) not yet researched.
+      - >-
+        Verify the 1-year term against the AFC Licensing Act or LARA (owner
+        says it is state-set; not yet checked against the rule text).
+
+  # Drills: once each calendar quarter on EACH shift. One requirement per
+  # shift, bundled, so a missing shift is visible.
+  - id: mi-afc.home.drill_day
+    name: Emergency and fire drill, 7 a.m. to 3 p.m. shift
+    subject_kind: home
+    due: { event: start_operating }
+    validity: { kind: calendar_period, period: quarter }
+    evidence: { description: Dated drill record, sources: [staff_file] }
+    citation: R 400.619(8)
+    source_origin: ruleset_check
+    record_retention: 2 years
+
+  - id: mi-afc.home.drill_evening
+    name: Emergency and fire drill, 3 p.m. to 11 p.m. shift
+    subject_kind: home
+    due: { event: start_operating }
+    validity: { kind: calendar_period, period: quarter }
+    evidence: { description: Dated drill record, sources: [staff_file] }
+    citation: R 400.619(8)
+    source_origin: ruleset_check
+    record_retention: 2 years
+
+  - id: mi-afc.home.drill_night
+    name: Emergency and fire drill, 11 p.m. to 7 a.m. shift
+    subject_kind: home
+    due: { event: start_operating }
+    validity: { kind: calendar_period, period: quarter }
+    evidence: { description: Dated drill record, sources: [staff_file] }
+    citation: R 400.619(8)
+    source_origin: ruleset_check
+    record_retention: 2 years
+
+  - id: mi-afc.home.drills
+    name: Emergency and fire drills, every shift, each calendar quarter
+    subject_kind: home
+    due: { event: start_operating }
+    validity:
+      kind: all_parts
+      parts: [mi-afc.home.drill_day, mi-afc.home.drill_evening, mi-afc.home.drill_night]
+    evidence: { description: One drill record per shift per quarter, sources: [staff_file] }
+    citation: R 400.619(8)
+    source_origin: ruleset_check
+    gaps:
+      - >-
+        Shift times are the ones in v0.2. If a home runs different shifts,
+        the pack needs a per-home shift list (not supported yet).
