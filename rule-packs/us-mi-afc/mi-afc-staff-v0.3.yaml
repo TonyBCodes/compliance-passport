@@ -62,6 +62,7 @@ subject_kinds:
           - direct_care_staff          # personal care, supervision or protection
           - medication_staff           # supervises residents taking medication
           - licensee_or_administrator  # holds the license or runs the home
+          - transportation_driver      # drives residents (not direct care)
   home:
     description: One licensed AFC home.
     attributes:
@@ -254,28 +255,34 @@ requirements:
     source_origin: csv
 
   # --- Group B: specially certified homes, R 400.707(1) ----------------------
-  # Applies to staff who work at a home whose specially_certified flag is
-  # true. The engine looks across the works_at link to check the home.
+  # Applies to direct care staff who work at a home whose
+  # specially_certified flag is true. The engine looks across the works_at
+  # link to check the home. Owner (Dec 14, 2026): direct care workers need
+  # all of these; other jobs (for example a transportation driver) do not.
 
   - id: mi-afc.scs.intro_role
     name: Introduction to community residential services and the direct care role
     subject_kind: person
-    applies_if: { fact: related.works_at.specially_certified, equals: true }
+    applies_if:
+      all:
+        - { fact: subject.roles, equals: direct_care_staff }
+        - { fact: related.works_at.specially_certified, equals: true }
     due: { event: start_independent_work }
     validity: { kind: one_time }
     evidence: { description: Training record in staff file, sources: [staff_file, uploaded_certificate] }
     citation: R 400.707(1)(a)
     source_origin: csv
-    gaps:
-      - >-
-        v0.2 called this role "staff in a specially certified home". v0.3
-        works it out from the home flag, for all staff there. Confirm whether
-        the rule means all staff or direct care staff only.
+    notes: >-
+      v0.2 called this role "staff in a specially certified home". The owner
+      confirmed on Dec 14, 2026 that it means direct care staff there.
 
   - id: mi-afc.scs.plans_of_service
     name: Understanding and carrying out individual plans of service
     subject_kind: person
-    applies_if: { fact: related.works_at.specially_certified, equals: true }
+    applies_if:
+      all:
+        - { fact: subject.roles, equals: direct_care_staff }
+        - { fact: related.works_at.specially_certified, equals: true }
     due: { event: start_independent_work }
     validity: { kind: one_time }
     evidence: { description: Training record in staff file, sources: [staff_file, uploaded_certificate] }
@@ -285,7 +292,10 @@ requirements:
   - id: mi-afc.scs.special_needs
     name: Special needs of residents with DD or MI, specific to the home
     subject_kind: person
-    applies_if: { fact: related.works_at.specially_certified, equals: true }
+    applies_if:
+      all:
+        - { fact: subject.roles, equals: direct_care_staff }
+        - { fact: related.works_at.specially_certified, equals: true }
     due: { event: start_independent_work }
     validity: { kind: one_time }
     evidence: { description: Training record in staff file, sources: [staff_file, uploaded_certificate] }
@@ -300,7 +310,10 @@ requirements:
   - id: mi-afc.scs.mh_code_rights
     name: Rights under the Mental Health Code, including resident orientation
     subject_kind: person
-    applies_if: { fact: related.works_at.specially_certified, equals: true }
+    applies_if:
+      all:
+        - { fact: subject.roles, equals: direct_care_staff }
+        - { fact: related.works_at.specially_certified, equals: true }
     due: { event: start_independent_work }
     validity: { kind: one_time }
     evidence: { description: Training record in staff file, sources: [staff_file, uploaded_certificate] }
@@ -310,7 +323,10 @@ requirements:
   - id: mi-afc.scs.non_aversive
     name: Non-aversive techniques for challenging behavior
     subject_kind: person
-    applies_if: { fact: related.works_at.specially_certified, equals: true }
+    applies_if:
+      all:
+        - { fact: subject.roles, equals: direct_care_staff }
+        - { fact: related.works_at.specially_certified, equals: true }
     due: { event: start_independent_work }
     validity: { kind: one_time }
     evidence: { description: Training record in staff file, sources: [staff_file, uploaded_certificate] }
@@ -438,9 +454,26 @@ requirements:
     record_retention: 2 years after the person leaves
     gaps:
       - >-
-        A driver's license has its own end date and should probably be its
-        own requirement. Owner to confirm. Security baseline: keep only a
-        keyed hash and the last 4 digits of the license number.
+        The driver's license is now its own requirement
+        (mi-afc.driver.license). Confirm whether drivers need anything else,
+        such as a driving record check or insurance.
+
+  - id: mi-afc.driver.license
+    name: Valid driver's license
+    subject_kind: person
+    applies_if: { fact: subject.roles, equals: transportation_driver }
+    due: { event: hire }
+    # The date on the card wins. The owner's old data had 7 years; Michigan
+    # is usually 4, so no fallback is guessed.
+    validity: { kind: document_expiry }
+    evidence:
+      description: >-
+        Driver's license. Security baseline: keep only the end date, a keyed
+        hash and the last 4 digits; delete the image after matching.
+      sources: [uploaded_certificate]
+    citation: R 400.639 (copy of driver's license for staff who drive residents)
+    source_origin: owner_confirmed
+    notes: Role and credential confirmed by the owner on Dec 14, 2026 (Arvon data).
 
   - id: mi-afc.all.background_check
     name: Criminal background check (fingerprints)

@@ -123,6 +123,17 @@ describe('Michigan AFC: conditions that look across links and events', () => {
     expect(resultFor(report, 'mi-afc.scs.special_needs').status).toBe('missing');
   });
 
+  it('does not apply it to a transportation driver at a certified home', () => {
+    const report = evaluate(pack, {
+      subject: { id: 'person-3', kind: 'person', attributes: { roles: ['transportation_driver'] } },
+      related: [{ link_type: 'works_at', subject: certifiedHome }],
+      events: [{ event_type: 'hire', occurred_on: '2026-01-05' }],
+      as_of: TODAY,
+    });
+    expect(resultFor(report, 'mi-afc.scs.intro_role').status).toBe('not_applicable');
+    expect(resultFor(report, 'mi-afc.dcs.cpr').status).toBe('not_applicable');
+  });
+
   it('applies it if ANY of the homes the person works at is certified', () => {
     const report = evaluate(pack, directCareWorker({
       related: [
@@ -150,6 +161,32 @@ describe('Michigan AFC: conditions that look across links and events', () => {
     const newProvider = resultFor(report, 'mi-afc.admin.new_provider');
     expect(newProvider.due_on).toBe('2026-09-01'); // within 6 months
     expect(newProvider.status).toBe('missing');
+  });
+});
+
+describe('Michigan AFC: a transportation driver', () => {
+  const driver = (credentials: EvaluationInput['credentials']): EvaluationInput => ({
+    subject: { id: 'person-4', kind: 'person', attributes: { roles: ['transportation_driver'] } },
+    events: [{ event_type: 'hire', occurred_on: '2026-01-05' }],
+    credentials,
+    as_of: TODAY,
+  });
+
+  it('needs a driver\'s license, read from the card date', () => {
+    const report = evaluate(pack, driver([credential('mi-afc.driver.license', { expires_on: '2029-04-30' })]));
+    const license = resultFor(report, 'mi-afc.driver.license');
+    expect(license.status).toBe('met');
+    expect(license.valid_until).toBe('2029-04-30');
+  });
+
+  it('asks a person to check a license with no end date, rather than guess', () => {
+    const report = evaluate(pack, driver([credential('mi-afc.driver.license', { issued_on: '2025-04-30' })]));
+    expect(resultFor(report, 'mi-afc.driver.license').status).toBe('needs_review');
+  });
+
+  it('does not ask direct care staff for a driver\'s license', () => {
+    const report = evaluate(pack, directCareWorker());
+    expect(resultFor(report, 'mi-afc.driver.license').status).toBe('not_applicable');
   });
 });
 

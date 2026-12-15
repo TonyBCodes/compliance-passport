@@ -23,7 +23,7 @@ describe('loading the real packs', () => {
   it('loads Michigan AFC v0.3', async () => {
     const loaded = await miAfc();
     expect(loaded.pack.pack.id).toBe('us-mi-afc');
-    expect(loaded.pack.requirements.length).toBe(28);
+    expect(loaded.pack.requirements.length).toBe(29);
     expect(loaded.hash).toMatch(/^[0-9a-f]{64}$/);
   });
 
