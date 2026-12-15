@@ -15,7 +15,7 @@
  *   someone adds a new customer table later, the tests force them to add it
  *   here, and it gets the same cross-company checks automatically.
  */
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 import { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
@@ -29,6 +29,11 @@ const TENANT_TABLES = [
   'credentials',
   'evaluation_results',
   'audit_log',
+  // Phase 2 (20261216000000_documents_and_reminders.sql)
+  'documents',
+  'document_extractions',
+  'notification_contacts',
+  'reminder_deliveries',
 ] as const;
 
 // Fixed ids make failures easy to read.
@@ -93,13 +98,40 @@ async function seedCompany(userId: string, name: string): Promise<{ company: str
      values ($1, $2, 'mi-afc.dcs.cpr', 'met', $3, 'us-mi-afc', '0.3.0-draft', $4, '2026-12-15')`,
     [company, person!.id, cred!.id, HASH],
   );
+  // Phase 2: a reminder contact (added by the owner through RLS)...
+  const [contact] = await rows<{ id: string }>(
+    `insert into notification_contacts (company_id, channel, address) values ($1, 'email', 'office@example.com') returning id`,
+    [company],
+  );
+  // ...and an upload, its extraction and a reminder delivery, which only
+  // the server (service role) writes.
+  await asAdmin();
+  const [doc] = await rows<{ id: string }>(
+    `insert into documents (company_id, subject_id, uploaded_by, status, media_type, size_bytes, storage_path)
+     values ($1, $2, $3, 'awaiting_review', 'application/pdf', 1234, 'x/y') returning id`,
+    [company, person!.id, userId],
+  );
+  await rows(
+    `insert into document_extractions (company_id, document_id, outcome, model, credential_type, expires_on)
+     values ($1, $2, 'read', 'test-model', 'mi-afc.dcs.cpr', '2028-01-31')`,
+    [company, doc!.id],
+  );
+  await rows(
+    `insert into reminder_deliveries (company_id, subject_id, contact_id, requirement_id, lapse_on, days_before, channel, status, scheduled_for)
+     values ($1, $2, $3, 'mi-afc.dcs.cpr', '2028-02-01', 30, 'email', 'sent', '2028-01-02T14:30:00Z')`,
+    [company, person!.id, contact!.id],
+  );
   return { company: company!, subject: person!.id };
 }
 
 beforeAll(async () => {
   db = new PGlite();
   await db.exec(await readFile('tests/db/supabase-shim.sql', 'utf8'));
-  await db.exec(await readFile('supabase/migrations/20261215000000_engine_core.sql', 'utf8'));
+  // Every migration, oldest first (file names start with a timestamp), so
+  // new tables are covered automatically.
+  for (const file of (await readdir('supabase/migrations')).filter((f) => f.endsWith('.sql')).sort()) {
+    await db.exec(await readFile(`supabase/migrations/${file}`, 'utf8'));
+  }
 
   // Server-side setup: users exist in auth, and one pack version is registered.
   await asAdmin();
@@ -147,7 +179,7 @@ describe('row-level security: one company cannot see another', () => {
 
   it("Acme's changes to Birch's rows affect nothing", async () => {
     await asUser(USER_A);
-    for (const table of ['subjects', 'credentials', 'subject_events', 'subject_links', 'company_rule_packs'] as const) {
+    for (const table of ['subjects', 'credentials', 'subject_events', 'subject_links', 'company_rule_packs', 'notification_contacts'] as const) {
       const upd = await db.query(`update ${table} set company_id = company_id where company_id = $1`, [companyB]);
       const del = await db.query(`delete from ${table} where company_id = $1`, [companyB]);
       expect(upd.affectedRows, `update on ${table}`).toBe(0);

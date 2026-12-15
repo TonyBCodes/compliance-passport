@@ -1,0 +1,224 @@
+/**
+ * review.ts — the human step: a person approves or rejects an upload.
+ *
+ * WHY THIS IS THE ONLY WAY AN UPLOAD COUNTS
+ *   The AI worker's answer is a suggestion. Here a signed-in person looks
+ *   at the document and the suggestion, corrects anything wrong, and
+ *   approves. Only then is a credential created, with review_status
+ *   "verified" and verification level 3 ("Reviewed by a person"), capped
+ *   at the source's maximum from the rule pack. The database enforces the
+ *   same rule (app.guard_document_review), so even a bug here could not
+ *   let the server approve on its own.
+ *
+ * AFTER THE DECISION
+ *   The original file is deleted straight away, whether approved or
+ *   rejected (security baseline: keep documents only as long as needed to
+ *   prove a credential; project decision: delete originals). The credential
+ *   row keeps the dates, the issuer, who approved it and when; the
+ *   documents row keeps the file's fingerprint (sha256) as proof of what
+ *   was reviewed.
+ *
+ * IN PRODUCTION
+ *   The approve/reject updates run as the signed-in reviewer (so row-level
+ *   security and the trigger see who they are). Deleting the stored file
+ *   and clearing storage_path run as the server, because reviewers have no
+ *   access to storage or to that column.
+ */
+import { isIsoDate } from '../engine/dates.js';
+import type { LoadedPack } from '../engine/index.js';
+import { candidatesFor } from '../extraction/candidates.js';
+import type { DocumentRecord, DocumentRepository, DocumentStore } from './ports.js';
+
+/** The values the reviewer confirms (pre-filled from the AI suggestion). */
+export interface ReviewedValues {
+  credential_type: string;
+  issuer_name: string | null;
+  issued_on: string | null;
+  expires_on: string | null;
+  /** The issuer's time zone, so the dates keep their meaning (house rule 8). */
+  issuer_time_zone: string;
+  /** Which of the pack's evidence sources this upload is, e.g. uploaded_certificate. */
+  source_id: string;
+}
+
+export interface ReviewDeps {
+  repo: DocumentRepository;
+  store: DocumentStore;
+  now?: () => Date;
+}
+
+/** "Reviewed by a person" in the pack's verification levels (schema.ts). */
+const REVIEWED_BY_PERSON = 3;
+
+/** A reviewer's mistake we can explain (wrong type, bad date...). */
+export class ReviewError extends Error {}
+
+/** isTimeZone — true if the text is a time zone this computer knows, e.g. America/Detroit. */
+function isTimeZone(tz: string): boolean {
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * loadPendingDocument — fetches a document and checks a person may decide it now.
+ * Throws a ReviewError if there is no reviewer, no such document, or it is
+ * not waiting for review.
+ */
+async function loadPendingDocument(repo: DocumentRepository, documentId: string, reviewerUserId: string): Promise<DocumentRecord> {
+  if (!reviewerUserId) throw new ReviewError('A signed-in person must make this decision.');
+  const doc = await repo.getDocument(documentId);
+  if (!doc) throw new ReviewError(`Document ${documentId} not found.`);
+  if (doc.status !== 'awaiting_review') {
+    throw new ReviewError(`Only an upload awaiting review can be decided (this one is ${doc.status}).`);
+  }
+  return doc;
+}
+
+/**
+ * checkReviewedValues — makes sure the reviewer's values fit the rule pack.
+ *
+ * Takes: the pack, the subject's kind and the values. Returns: the
+ * verification level the new credential gets. Throws ReviewError with a
+ * plain reason otherwise.
+ * Rules (all from the pack, none hard-coded: house rule 3):
+ *   - the credential type is one the pack expects for this kind of subject
+ *   - the source is in the pack, and at least one requirement this
+ *     credential can satisfy accepts that source
+ *   - dates are real dates, and the end is not before the start
+ */
+export function checkReviewedValues(pack: LoadedPack, subjectKind: string, values: ReviewedValues): number {
+  const allowedTypes = candidatesFor(pack, subjectKind).map((c) => c.credential_type);
+  if (!allowedTypes.includes(values.credential_type)) {
+    throw new ReviewError(`"${values.credential_type}" is not a credential type this rule pack expects for a ${subjectKind}.`);
+  }
+
+  const source = pack.pack.sources.find((s) => s.id === values.source_id);
+  if (!source) throw new ReviewError(`"${values.source_id}" is not an evidence source in this rule pack.`);
+  // Requirements this credential can satisfy: its own, plus any that list
+  // it under also_satisfied_by (reciprocity or a combined card).
+  const satisfiable = pack.pack.requirements.filter(
+    (r) => (r.credential_type ?? r.id) === values.credential_type || r.also_satisfied_by.includes(values.credential_type),
+  );
+  const acceptedSomewhere = satisfiable.some((r) => r.evidence.sources.includes(source.id));
+  if (!acceptedSomewhere) {
+    throw new ReviewError(`No requirement accepts "${source.id}" as proof of "${values.credential_type}".`);
+  }
+
+  for (const [label, date] of [
+    ['issue date', values.issued_on],
+    ['end date', values.expires_on],
+  ] as const) {
+    if (date !== null && !isIsoDate(date)) throw new ReviewError(`The ${label} must be a real date written YYYY-MM-DD.`);
+  }
+  if (values.issued_on && values.expires_on && values.expires_on < values.issued_on) {
+    throw new ReviewError('The end date is before the issue date.');
+  }
+  if (!isTimeZone(values.issuer_time_zone)) throw new ReviewError(`"${values.issuer_time_zone}" is not a known time zone.`);
+
+  // A person looked at it, but never above what the source can support.
+  return Math.min(REVIEWED_BY_PERSON, source.max_verification_level);
+}
+
+/**
+ * deleteOriginal — removes the stored file and records that it is gone.
+ * Runs as the server in production (see the note at the top).
+ */
+async function deleteOriginal(deps: ReviewDeps, doc: DocumentRecord): Promise<void> {
+  if (doc.storage_path) await deps.store.delete(doc.storage_path);
+  await deps.repo.updateDocument(doc.id, { storage_path: null, original_deleted_at: deps.now?.() ?? new Date() });
+}
+
+/**
+ * approveUpload — a person accepts an upload; a verified credential is created.
+ *
+ * Takes: the dependencies and { documentId, reviewerUserId, pack,
+ * subjectKind, values, note }. Returns: the new credential's id and the
+ * list of fields where the reviewer changed the AI's suggestion (worth
+ * tracking: it shows how often the worker is wrong).
+ */
+export async function approveUpload(
+  deps: ReviewDeps,
+  args: {
+    documentId: string;
+    reviewerUserId: string;
+    pack: LoadedPack;
+    subjectKind: string;
+    values: ReviewedValues;
+    note?: string;
+  },
+): Promise<{ credential_id: string; corrected_fields: string[] }> {
+  const doc = await loadPendingDocument(deps.repo, args.documentId, args.reviewerUserId);
+  const level = checkReviewedValues(args.pack, args.subjectKind, args.values);
+
+  // Which suggested values did the person change?
+  const suggestion = (await deps.repo.latestExtraction(doc.id))?.fields ?? null;
+  const corrected_fields = (['credential_type', 'issuer_name', 'issued_on', 'expires_on'] as const).filter(
+    (field) => (suggestion?.[field] ?? null) !== args.values[field],
+  );
+
+  const { id: credential_id } = await deps.repo.insertCredential({
+    company_id: doc.company_id,
+    subject_id: doc.subject_id,
+    credential_type: args.values.credential_type,
+    issuer_name: args.values.issuer_name,
+    issued_on: args.values.issued_on,
+    expires_on: args.values.expires_on,
+    issuer_time_zone: args.values.issuer_time_zone,
+    source_id: args.values.source_id,
+    verification_level: level,
+    review_status: 'verified',
+    created_by: args.reviewerUserId,
+  });
+  await deps.repo.updateDocument(doc.id, {
+    status: 'verified',
+    reviewed_by: args.reviewerUserId,
+    reviewed_at: deps.now?.() ?? new Date(),
+    review_note: args.note ?? null,
+    credential_id,
+  });
+  await deleteOriginal(deps, doc);
+  return { credential_id, corrected_fields };
+}
+
+/**
+ * rejectUpload — a person refuses an upload (wrong document, unreadable,
+ * looks altered...). No credential is created and the file is deleted.
+ * Takes: the dependencies and { documentId, reviewerUserId, reason }.
+ */
+export async function rejectUpload(
+  deps: ReviewDeps,
+  args: { documentId: string; reviewerUserId: string; reason: string },
+): Promise<void> {
+  const doc = await loadPendingDocument(deps.repo, args.documentId, args.reviewerUserId);
+  await deps.repo.updateDocument(doc.id, {
+    status: 'rejected',
+    reviewed_by: args.reviewerUserId,
+    reviewed_at: deps.now?.() ?? new Date(),
+    rejection_reason: args.reason.slice(0, 300),
+  });
+  await deleteOriginal(deps, doc);
+}
+
+/**
+ * purgeUnreviewed — deletes originals nobody reviewed in time.
+ *
+ * Takes: the dependencies and how many days an upload may wait (default
+ * 30). Returns: how many uploads were purged. Run daily by the scheduler.
+ * Why: an upload nobody looks at should not sit in storage forever.
+ * The row stays, marked expired_unreviewed, so the person can see what
+ * happened and upload again.
+ */
+export async function purgeUnreviewed(deps: ReviewDeps, maxDaysPending = 30): Promise<number> {
+  const now = deps.now?.() ?? new Date();
+  const cutoff = new Date(now.getTime() - maxDaysPending * 24 * 60 * 60 * 1000);
+  const stale = await deps.repo.listDocuments({ statuses: ['awaiting_extraction', 'awaiting_review'], createdBefore: cutoff });
+  for (const doc of stale) {
+    await deps.repo.updateDocument(doc.id, { status: 'expired_unreviewed' });
+    await deleteOriginal(deps, doc);
+  }
+  return stale.length;
+}

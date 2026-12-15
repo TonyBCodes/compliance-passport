@@ -63,7 +63,8 @@ and the app stores each company's policy in `company_rule_packs.policy`.
 For a card's end date the engine uses, in order: the date printed on the
 card, the pack's fallback (a state or county rule), the company policy's
 fallback (with a warning), and otherwise asks a person (`needs_review`).
-- The document pipeline, the web app, reminders and payments.
+- The web app and payments. (The document pipeline and reminders arrived
+  in phase 2: see `docs/phase-2-documents-and-reminders.md`.)
 
 ## Running it
 
