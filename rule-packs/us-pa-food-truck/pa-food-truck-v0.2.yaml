@@ -1,0 +1,1204 @@
+# =============================================================================
+# Compliance Passport rule pack: Pennsylvania food trucks (mobile food units)
+# Version 0.2.0-draft, Monday, Dec 14, 2026 (US Eastern)
+#
+# WHAT THIS FILE IS FOR
+#   Everything a Pennsylvania food truck may be asked to hold, in three
+#   layers, so the app can show a truck owner (and an event organizer) one
+#   clear checklist:
+#
+#     Layer 1  STATEWIDE      rules that apply anywhere in Pennsylvania:
+#                             the sales tax license, the food manager
+#                             certificate for Type 3 and Type 4 units,
+#                             workers' compensation, vehicle registration...
+#     Layer 2  HEALTH         the food license itself. There is NO single
+#              JURISDICTION   Pennsylvania food truck license. The state
+#                             Department of Agriculture (PDA) licenses most
+#                             of the state, but 7 county health departments,
+#                             4 city health bureaus and about 97 smaller
+#                             local health departments license their own
+#                             areas, and none of them accept each other's
+#                             license ("no reciprocity").
+#     Layer 3  MUNICIPAL AND  what a town, a fire marshal or an event
+#              EVENT          organizer asks for: a fire inspection, a local
+#                             vendor license, a certificate of insurance
+#                             naming the organizer, a W-9...
+#
+#   The third layer is modeled as an "event packet": organizers rarely want
+#   one certificate, they want a bundle of documents. Each organizer picks
+#   which documents its packet needs (see the event_booking subject below).
+#
+# HOW TO READ A REQUIREMENT ID
+#   pa.*     statewide (layer 1), or the PDA license (layer 2)
+#   <area>.* one health jurisdiction or town, e.g. allegheny.*, phl.*,
+#            pittsburgh.*, bethlehem.*
+#   event.*  one line in an organizer's packet (layer 3)
+#   Ids are permanent keys: customer data points at them, so never rename one.
+#
+# WHERE THE RULES CAME FROM
+#   1. The owner's own PA food truck research (project thread, Dec 14, 2026).
+#   2. Official pages re-read on Dec 14, 2026 (US Eastern); each requirement
+#      cites the page it came from:
+#        PDA mobile food facility license page and the PDA Mobile Food
+#          Facility Operation Guide (REV 03/2022)
+#        PDA Food Employee Certification page
+#        PDA Local Health Department List (2024)
+#        PA Department of Health list of county and municipal health
+#          departments
+#        Allegheny County Health Department, Mobile Food Facilities page
+#        City of Pittsburgh, Vending license page
+#        City of Bethlehem, Food Truck Permit and Regulations packet
+#        City of Philadelphia, food safety certification page
+#        PA business hub (sales tax license)
+#   3. The Philadelphia rules from pack us-pa-phl-food-truck v0.1 (Engine
+#      Stress Test, case 1), carried over unchanged with the same ids.
+#   Anything marked "NOT RE-CHECKED" in a citation came only from the owner's
+#   research or the stress test and still needs reading at the source.
+#   This pack is a DRAFT. It is NOT ready for customers. Every gap must be
+#   answered before status can move past "draft".
+#
+# WHAT THE ENGINE CANNOT DO YET (and how this pack works around it)
+#   * Links ACROSS subject kinds wait for model v1 change 8. A truck's
+#     packet line cannot yet "depend on" the business's sales tax license.
+#     Work-around: each packet line uses the SAME credential type as the
+#     real credential (credential_type below), so when the app attaches the
+#     business's sales tax license to the booking, the packet line is met.
+#     Conditions CAN look across a link already (related.owned_by.*), and
+#     this pack uses that for the nonprofit exemption.
+#   * Places wait for change 8 too. Until then, which health departments
+#     and towns a truck works in are LIST attributes (health_jurisdictions,
+#     municipalities) that the owner fills in.
+#   * "Must still be valid on the event day" cannot be expressed yet: the
+#     engine judges credentials as of today. Listed as a gap on each
+#     packet line that needs it.
+# =============================================================================
+
+format_version: 1
+
+pack:
+  id: us-pa-food-truck
+  name: Pennsylvania food trucks (statewide, health jurisdictions, events)
+  version: 0.2.0-draft
+  status: draft
+  jurisdiction:
+    country: US
+    region: PA
+  time_zone: America/New_York
+  regulator: >-
+    Pennsylvania Department of Agriculture (Bureau of Food Safety); county
+    and municipal health departments; PA Department of Revenue; municipal
+    fire marshals and licensing offices; event organizers (by contract)
+  last_reviewed: 2026-12-14
+  notes: >-
+    Grows out of us-pa-phl-food-truck v0.1, which is kept as a record. The
+    Philadelphia requirements keep their phl.* ids so nothing has to be
+    renamed later.
+
+# -----------------------------------------------------------------------------
+# SUBJECTS: the three kinds of thing that hold credentials
+# -----------------------------------------------------------------------------
+subject_kinds:
+
+  business:
+    description: The company that owns and runs one or more food trucks.
+    attributes:
+      trade_name:
+        type: text
+        description: >-
+          The trade name. Philadelphia's License Eligibility Report and
+          Commercial Activity License must show exactly the same names.
+      makes_taxable_sales:
+        type: boolean
+        description: >-
+          Does the business sell anything Pennsylvania taxes? Prepared food
+          generally is taxable, so assume yes unless an accountant says no.
+          Leaving it blank counts as yes.
+      has_employees:
+        type: boolean
+        description: >-
+          Does the business employ anyone besides the owner? Decides whether
+          workers' compensation insurance is required.
+      nonprofit_operator:
+        type: boolean
+        description: >-
+          Is the truck run by a 501(c)(3) or other not-for-profit group
+          (volunteer fire company, church, booster club...)? PDA exempts
+          these from the food manager certificate.
+      health_jurisdictions:
+        type: list
+        description: >-
+          Health departments whose area the business sells in. Used here
+          only for Philadelphia's business-level licenses. (The truck carries
+          its own copy of this list; see vehicle. Both lists exist because
+          links across kinds wait for change 8.)
+        values: &health_jurisdictions
+          - pda            # Pennsylvania Department of Agriculture (most of the state)
+          - allegheny      # Allegheny County Health Department
+          - bucks          # Bucks County Department of Health
+          - chester        # Chester County Health Department
+          - delaware       # Delaware County Health Department
+          - erie           # Erie County Department of Health
+          - montgomery     # Montgomery County Health Department
+          - philadelphia   # Philadelphia Department of Public Health
+          - allentown      # Allentown Bureau of Health
+          - bethlehem      # Bethlehem Health Bureau
+          - wilkes_barre   # Wilkes-Barre City Health Department
+          - york           # York City Health Bureau
+          - other_local    # one of about 97 smaller local health departments
+      municipalities:
+        type: list
+        description: >-
+          Towns with their own vendor rules where the business sells. Only
+          towns this pack has rules for are listed; add more as they are
+          researched.
+        values: &municipalities [pittsburgh, bethlehem, philadelphia]
+
+  vehicle:
+    description: One food truck, trailer or cart (a "mobile food facility").
+    attributes:
+      unit_type:
+        type: choice
+        description: >-
+          PDA's mobile unit type. Type 1 = only prepackaged food that needs
+          no temperature control (chips, canned soda). Type 2 = commercially
+          packaged food kept in its original package. Type 3 = unpackaged
+          food with limited preparation or same-day cooking (hot dogs,
+          grilled sandwiches, shaved ice). Type 4 = unpackaged food, full
+          menu ("kitchen on wheels").
+        values: [type_1, type_2, type_3, type_4]
+      health_jurisdictions:
+        type: list
+        description: >-
+          Health departments whose area this truck sells in. The truck needs
+          a separate food license from EACH one (no reciprocity).
+        values: *health_jurisdictions
+      municipalities:
+        type: list
+        description: Towns with their own vehicle or fire rules where this truck sells.
+        values: *municipalities
+      uses_commissary:
+        type: boolean
+        description: >-
+          Does the truck rely on a commissary (a licensed base kitchen it
+          returns to for water, waste, cleaning and storage)? PDA can waive
+          this for a self-contained unit after plan review.
+      commissary_owned_by_others:
+        type: boolean
+        description: Is the commissary owned by someone else (so a written agreement is needed)?
+      cooks_with_fire_or_propane:
+        type: boolean
+        description: Does the truck cook with propane, open flame or other fuel-fired equipment?
+      has_hood_suppression:
+        type: boolean
+        description: Does the truck have a kitchen hood with a fixed fire-suppression system?
+      vending_district:
+        type: choice
+        description: The Philadelphia special vending district the truck is licensed for, if any.
+        values: [center_city, university_city, other_district]
+
+  event_booking:
+    description: >-
+      One truck's spot at one event or venue (a festival, a brewery night, a
+      park season). It holds the organizer's packet: the documents that
+      organizer asked for. Each line applies only if the organizer asked for
+      it, so the same pack serves a park that wants four documents and a
+      festival that wants ten.
+    attributes:
+      organizer_name:
+        type: text
+        description: Who runs the event, as it should appear as certificate holder or additional insured.
+      event_health_jurisdiction:
+        type: choice
+        description: >-
+          The health department for the EVENT's address (not the truck's
+          home area). Confirm it with that department before the deadline.
+        values: *health_jurisdictions
+      organizer_asks:
+        type: list
+        description: >-
+          The documents this organizer's packet asks for. Copy them from the
+          organizer's vendor application.
+        values:
+          - health_license            # food license for the event's jurisdiction
+          - food_manager_certificate  # copy of the certified food manager's certificate
+          - sales_tax_license         # PA sales tax license
+          - certificate_of_insurance  # general liability certificate (organizer as certificate holder)
+          - additional_insured        # organizer named as additional insured (an endorsement, not just a certificate)
+          - auto_insurance            # commercial auto insurance card
+          - workers_comp              # workers' compensation certificate (or a no-employees statement)
+          - w9                        # IRS Form W-9
+          - fire_inspection           # local fire marshal inspection or permit
+          - extinguisher_and_suppression_records  # extinguisher tags, hood suppression inspection
+          - local_vendor_license      # town business privilege / vendor / vending license
+          - vehicle_registration      # vehicle registration (and inspection where asked)
+          - commissary_agreement      # commissary license or written agreement
+          - vendor_application        # organizer's own form: menu, truck size, power and water needs
+
+link_types:
+  owned_by:
+    from: vehicle
+    to: business
+    description: The business that owns the vehicle.
+  booked_truck:
+    from: event_booking
+    to: vehicle
+    description: The truck that holds this event spot.
+
+# -----------------------------------------------------------------------------
+# EVENTS: dates that start a clock
+# -----------------------------------------------------------------------------
+events:
+  license_application:
+    subject_kind: business
+    description: Date the business applies for (or renews) its Philadelphia food license.
+  start_operating:
+    subject_kind: business
+    description: First day the business sells food.
+  pittsburgh_vending_application:
+    subject_kind: business
+    description: Date the business applies for (or renews) its City of Pittsburgh vending license.
+  first_sale:
+    subject_kind: vehicle
+    description: First day THIS truck sells food (starts the PDA plan review and manager-certificate clocks).
+  equipment_install:
+    subject_kind: vehicle
+    description: Date equipment is installed in, or changed on, the vehicle.
+  packet_due:
+    subject_kind: event_booking
+    description: The organizer's deadline for the vendor packet.
+  event_day:
+    subject_kind: event_booking
+    description: The (first) day of the event.
+
+# -----------------------------------------------------------------------------
+# EVIDENCE SOURCES
+# -----------------------------------------------------------------------------
+sources:
+  - id: uploaded_document
+    description: A license, certificate, insurance certificate or report the business uploads.
+    held_by: subject
+    public: false
+    max_verification_level: 3
+  - id: owner_statement
+    description: >-
+      The owner tells the app a fact and the date (for example "W-9 signed
+      on March 3"). Used where the document itself must NOT be stored
+      (house rule 5: a W-9 can carry a Social Security number).
+    held_by: operator
+    public: false
+    max_verification_level: 2
+  - id: insurer_certificate
+    description: A certificate of insurance or endorsement sent by the insurer or agent.
+    held_by: third_party
+    public: false
+    max_verification_level: 3
+  - id: city_license_lookup
+    description: >-
+      The City of Philadelphia's public license search. Which credentials it
+      shows has not been checked yet.
+    held_by: registry
+    public: true
+    max_verification_level: 4
+
+# No owner-settled reminder tiers for food trucks yet; these copy the AFC owner's.
+reminders:
+  days_before: [30, 14, 7, 1, 0]
+  send_time_local: "09:30"
+
+requirements:
+
+  # ===========================================================================
+  # LAYER 1: STATEWIDE (anywhere in Pennsylvania)
+  # ===========================================================================
+
+  # --- Business --------------------------------------------------------------
+
+  - id: pa.business.sales_tax_license
+    name: Pennsylvania sales tax license
+    subject_kind: business
+    # Applies unless the owner says the business makes NO taxable sales.
+    # Blank counts as "yes", because prepared food is generally taxable.
+    applies_if: { not: { fact: subject.makes_taxable_sales, equals: false } }
+    due: { event: start_operating }
+    validity: { kind: unknown }
+    evidence:
+      description: PA Sales, Use and Hotel Occupancy Tax license (no fee to apply)
+      sources: [uploaded_document]
+    citation: >-
+      PA business hub, "sales tax license" help page (read Dec 14, 2026):
+      "If you sell a taxable item or provide a taxable service, you will need
+      a sales tax license." Prepared food taxable: owner research citing the
+      PA business hub, NOT RE-CHECKED (see 61 Pa. Code 60.7).
+    notes: >-
+      Allegheny County asks for proof of applying for or holding this license
+      on its mobile food permit application, and Allegheny County Parks asks
+      for it in its vendor packet.
+    gaps:
+      - >-
+        Renewal period not confirmed on an official page. Commonly said to be
+        every five years; read the Department of Revenue's own rule before
+        adding a fallback.
+
+  - id: pa.business.w9
+    name: IRS Form W-9 ready for organizers
+    subject_kind: business
+    due: { event: start_operating }
+    # A W-9 has no end date. It must be redone when the name, tax id or
+    # address changes; the owner records that as a new statement.
+    validity: { kind: one_time }
+    evidence:
+      description: >-
+        The owner's statement that a current, signed W-9 exists, with the
+        date signed. The app NEVER stores the W-9 itself: it can carry a
+        Social Security number (house rule 5). The owner sends it to each
+        organizer directly.
+      sources: [owner_statement]
+    citation: >-
+      Organizer practice, not a law. Allegheny County Parks lists it (owner
+      research, NOT RE-CHECKED).
+    gaps:
+      - Decide with the owner how a W-9 reaches an organizer without passing through the app.
+
+  - id: pa.business.general_liability_insurance
+    name: General liability insurance
+    subject_kind: business
+    due: { event: start_operating }
+    validity: { kind: document_expiry }   # the policy period on the certificate
+    evidence:
+      description: Certificate of insurance showing the general liability policy and its dates
+      sources: [insurer_certificate, uploaded_document]
+    citation: >-
+      Not a statewide law: almost every organizer, venue and town asks for it.
+      Pittsburgh's vending license needs general liability "listing the City
+      of Pittsburgh as the certificate holder" (City of Pittsburgh vending
+      page, read Dec 14, 2026).
+    gaps:
+      - Limits (for example $1 million per occurrence) are set by each organizer or town; amounts are not modeled yet.
+
+  - id: pa.business.workers_comp
+    name: Workers' compensation insurance
+    subject_kind: business
+    applies_if: { fact: subject.has_employees, equals: true }
+    due: { event: start_operating }
+    validity: { kind: document_expiry }
+    evidence:
+      description: Workers' compensation certificate of insurance
+      sources: [insurer_certificate, uploaded_document]
+    citation: >-
+      Pennsylvania Workers' Compensation Act (employers must insure). Owner
+      research, NOT RE-CHECKED at the source. Pittsburgh asks for this or a
+      No-Employees Affidavit (City of Pittsburgh vending page, Dec 14, 2026).
+    gaps:
+      - Confirm the statute section and any sole-proprietor exemptions on an official Department of Labor and Industry page.
+
+  # --- Vehicle ---------------------------------------------------------------
+
+  - id: pa.vehicle.food_manager_certificate
+    name: Certified food manager (one per truck)
+    subject_kind: vehicle
+    # PDA's mobile guide: one certified food manager for Type 3 and Type 4.
+    # PDA exempts not-for-profit operators. That fact lives on the business,
+    # so the condition reads it across the owned_by link.
+    applies_if:
+      all:
+        - { fact: subject.unit_type, in: [type_3, type_4] }
+        - { not: { fact: related.owned_by.nonprofit_operator, equals: true } }
+    # New facilities have 90 days to comply.
+    due: { event: first_sale, plus: { days: 90 } }
+    # The certificate carries its own end date (set by the exam provider).
+    # The state sets no period, so there is no fallback.
+    validity: { kind: document_expiry }
+    evidence:
+      description: >-
+        A manager-level food protection certificate from an ANAB-accredited
+        program (ServSafe Manager and others). A food HANDLER card does not
+        count.
+      sources: [uploaded_document]
+    citation: >-
+      PDA Food Employee Certification page (read Dec 14, 2026): one certified
+      employee per licensed facility, "available during all hours of
+      operation", certificate posted in public view; new facilities have 90
+      days; 3 months after losing the certified employee. PDA Mobile Food
+      Facility Operation Guide REV 03/2022: required for Type 3 and Type 4.
+    notes: >-
+      A certified person may cover only one facility at a time (except PDA-
+      approved multi-stand events). Allegheny, Bucks, Chester, Montgomery,
+      Philadelphia and State College run their own certification programs;
+      see phl.vehicle.food_safety_certificate for Philadelphia.
+    gaps:
+      - >-
+        The 3-month grace period after the certified person leaves is not
+        modeled (it needs a "certified employee left" event per truck).
+      - >-
+        Certificates are per person, but this rule is per truck; one person
+        covering two trucks at once is not caught yet.
+      - Local certification rules for Allegheny, Bucks, Chester and Montgomery not researched.
+
+  - id: pa.vehicle.registration
+    name: Vehicle registration
+    subject_kind: vehicle
+    due: { event: first_sale }
+    validity: { kind: document_expiry }
+    evidence: { description: PennDOT registration card, sources: [uploaded_document] }
+    citation: >-
+      PA Vehicle Code (registration required to drive on public roads). Often
+      asked by towns and parks: Warwick Township, Hanover Borough (owner
+      research, NOT RE-CHECKED).
+    gaps:
+      - A cart that is never driven on a road may not need one; decide whether to add a condition.
+
+  - id: pa.vehicle.safety_inspection
+    name: PA vehicle safety inspection
+    subject_kind: vehicle
+    due: { event: first_sale }
+    validity: { kind: document_expiry }   # the sticker shows the month it runs out
+    evidence: { description: Inspection record or sticker photo showing the expiry month, sources: [uploaded_document] }
+    citation: >-
+      PA Vehicle Code (annual safety inspection). Hanover Borough lists it
+      (owner research, NOT RE-CHECKED).
+    gaps:
+      - Which trailers and carts need inspection not researched.
+
+  - id: pa.vehicle.auto_insurance
+    name: Commercial auto insurance
+    subject_kind: vehicle
+    due: { event: first_sale }
+    validity: { kind: document_expiry }
+    evidence: { description: Auto insurance card or certificate naming this vehicle, sources: [insurer_certificate, uploaded_document] }
+    citation: >-
+      PA requires financial responsibility (insurance) for registered
+      vehicles; "commercial" is what organizers and towns ask for (Warwick
+      Township, West Chester; owner research, NOT RE-CHECKED).
+    gaps:
+      - Whether a personal auto policy is ever enough is not answered.
+
+  # ===========================================================================
+  # LAYER 2: THE FOOD LICENSE, ONE PER HEALTH JURISDICTION
+  #   No reciprocity: a truck needs a license from EACH health department
+  #   whose area it sells in. Each rule below applies only if the truck's
+  #   health_jurisdictions list includes that department.
+  # ===========================================================================
+
+  # --- Pennsylvania Department of Agriculture (most of the state) -----------
+
+  - id: pa.vehicle.pda_plan_review
+    name: PDA plan review (submit 60 days before selling)
+    subject_kind: vehicle
+    applies_if: { fact: subject.health_jurisdictions, in: [pda] }
+    # "All material must be submitted at least 60 days prior to the
+    # preparation/sale of food." So it is due 60 days before first_sale.
+    due: { event: first_sale, minus: { days: 60 } }
+    validity: { kind: one_time }
+    evidence: { description: PDA plan review approval letter, sources: [uploaded_document] }
+    citation: >-
+      PDA mobile food facility license page (read Dec 14, 2026). PDA aims to
+      decide within 15 business days; an inspection follows approval.
+    gaps:
+      - A change to an approved unit may need a new review; record it as a new first_sale or equipment_install.
+
+  - id: pa.vehicle.health_license.pda
+    name: PDA mobile food facility license
+    subject_kind: vehicle
+    applies_if: { fact: subject.health_jurisdictions, in: [pda] }
+    due: { event: first_sale }
+    depends_on: [pa.vehicle.pda_plan_review]
+    # "Licenses are valid for one year" (PDA guide), renewed annually.
+    validity: { kind: document_expiry, fallback: { years: 1 } }
+    evidence: { description: PDA retail food facility license for this unit, sources: [uploaded_document] }
+    citation: >-
+      PDA mobile food facility license page and Mobile Food Facility
+      Operation Guide REV 03/2022 (read Dec 14, 2026): renewed annually,
+      notices about 45 days before expiry; license posted in public view.
+    notes: >-
+      Fees as of Dec 14, 2026: new $241 ($103 owner-operated under 50 seats),
+      renewal $82. A permanently licensed unit can work a temporary event in
+      PDA's area without a separate permit. Fees are not modeled.
+    gaps:
+      - The 45-day renewal notice could become an earlier reminder; reminders are pack-wide today.
+
+  # --- The 7 county health departments --------------------------------------
+
+  - id: allegheny.vehicle.health_permit
+    name: Allegheny County Health Department mobile food permit
+    subject_kind: vehicle
+    applies_if: { fact: subject.health_jurisdictions, in: [allegheny] }
+    due: { event: first_sale }
+    validity: { kind: document_expiry }
+    evidence: { description: ACHD annual mobile food facility health permit, sources: [uploaded_document] }
+    citation: >-
+      Allegheny County Health Department, Mobile Food Facilities page (read
+      Dec 14, 2026): mobile units "are required to maintain an annual health
+      permit"; application needs menu, equipment list, scaled floor plan,
+      commissary agreement if applicable and proof of a PA sales tax license.
+    gaps:
+      - >-
+        "Annual" is not defined (calendar year or a year from issue), so no
+        fallback yet. Ask ACHD (412-578-8044).
+      - ACHD's own food manager certification rule not researched.
+
+  - id: bucks.vehicle.health_license
+    name: Bucks County Department of Health food license
+    subject_kind: vehicle
+    applies_if: { fact: subject.health_jurisdictions, in: [bucks] }
+    due: { event: first_sale }
+    validity: { kind: unknown }
+    evidence: { description: Bucks County mobile food license, sources: [uploaded_document] }
+    citation: >-
+      PDA names Bucks as a county with its own health department (PDA mobile
+      license page, Dec 14, 2026). Bucks's own rules NOT RESEARCHED.
+    gaps: [License term, plan review, fees and certification rules not researched.]
+
+  - id: chester.vehicle.health_license
+    name: Chester County Health Department food license
+    subject_kind: vehicle
+    applies_if: { fact: subject.health_jurisdictions, in: [chester] }
+    due: { event: first_sale }
+    validity: { kind: unknown }
+    evidence: { description: Chester County mobile food license, sources: [uploaded_document] }
+    citation: >-
+      PDA names Chester as a county with its own health department (Dec 14,
+      2026). Chester's own rules NOT RESEARCHED.
+    gaps: [License term, plan review, fees and certification rules not researched.]
+
+  - id: delaware.vehicle.health_license
+    name: Delaware County Health Department food license
+    subject_kind: vehicle
+    applies_if: { fact: subject.health_jurisdictions, in: [delaware] }
+    due: { event: first_sale }
+    validity: { kind: unknown }
+    evidence: { description: Delaware County mobile food license, sources: [uploaded_document] }
+    citation: >-
+      PDA names Delaware as a county with its own health department (Dec 14,
+      2026). Delaware County's own rules NOT RESEARCHED.
+    gaps:
+      - License term, plan review and fees not researched.
+      - >-
+        Seven Delaware County townships (Aston, Darby Twp, Marple, Ridley,
+        Springfield, Tinicum, Upper Chichester) appear on PDA's 2024 list of
+        local health departments. Find out whether they or the county
+        license food there.
+
+  - id: erie.vehicle.health_license
+    name: Erie County Department of Health food license
+    subject_kind: vehicle
+    applies_if: { fact: subject.health_jurisdictions, in: [erie] }
+    due: { event: first_sale }
+    validity: { kind: unknown }
+    evidence: { description: Erie County mobile food license, sources: [uploaded_document] }
+    citation: >-
+      PDA names Erie as a county with its own health department (Dec 14,
+      2026). Erie's own rules NOT RESEARCHED.
+    gaps: [License term, plan review, fees and certification rules not researched.]
+
+  - id: montgomery.vehicle.health_license
+    name: Montgomery County Health Department food license
+    subject_kind: vehicle
+    applies_if: { fact: subject.health_jurisdictions, in: [montgomery] }
+    due: { event: first_sale }
+    validity: { kind: unknown }
+    evidence: { description: Montgomery County mobile food license, sources: [uploaded_document] }
+    citation: >-
+      PDA names Montgomery as a county with its own health department (Dec
+      14, 2026). Montgomery's own rules NOT RESEARCHED.
+    gaps: [License term, plan review, fees and certification rules not researched.]
+
+  # Philadelphia: the City's food license is held by the BUSINESS (as in
+  # v0.1), after three prerequisites. Carried over from v0.1 unchanged except
+  # that each rule now applies only to businesses that sell in Philadelphia.
+
+  - id: phl.business.commercial_activity_license
+    name: Philadelphia Commercial Activity License
+    subject_kind: business
+    applies_if: { fact: subject.health_jurisdictions, in: [philadelphia] }
+    due: { event: license_application }
+    validity: { kind: unknown }
+    evidence: { description: Commercial Activity License, sources: [uploaded_document, city_license_lookup] }
+    citation: City of Philadelphia (stress test case 1, Dec 2, 2026; NOT RE-CHECKED)
+    gaps:
+      - Term and renewal not researched.
+
+  - id: phl.business.birt_tax_account
+    name: Philadelphia Business Income and Receipts Tax (BIRT) account
+    subject_kind: business
+    applies_if: { fact: subject.health_jurisdictions, in: [philadelphia] }
+    due: { event: license_application }
+    validity: { kind: unknown }
+    evidence:
+      description: Tax account confirmation (never store bank details)
+      sources: [uploaded_document]
+    citation: City of Philadelphia (stress test case 1, Dec 2, 2026; NOT RE-CHECKED)
+    gaps:
+      - >-
+        Renewal also needs "current City taxes". Showing taxes are current is
+        a separate check, not modeled yet.
+
+  - id: phl.business.license_eligibility_report
+    name: Philadelphia License Eligibility Report (LER)
+    subject_kind: business
+    applies_if: { fact: subject.health_jurisdictions, in: [philadelphia] }
+    due: { event: license_application }
+    # Valid only if dated no more than 30 days before the license application.
+    fresh_for: { event: license_application, within: { days: 30 } }
+    validity: { kind: one_time }
+    evidence: { description: License Eligibility Report, sources: [uploaded_document] }
+    citation: Philadelphia Department of Public Health (stress test case 1, Dec 2, 2026; NOT RE-CHECKED)
+    gaps:
+      - >-
+        Business and trade names must match the Commercial Activity License
+        exactly. That is a document check, not a date rule, and is not
+        modeled yet.
+      - A new LER is needed for each annual renewal; record each renewal as a new license_application event.
+
+  - id: phl.business.license_prerequisites
+    name: Ready to apply for the Philadelphia food license
+    subject_kind: business
+    applies_if: { fact: subject.health_jurisdictions, in: [philadelphia] }
+    due: { event: license_application }
+    validity:
+      kind: all_parts
+      parts:
+        - phl.business.commercial_activity_license
+        - phl.business.birt_tax_account
+        - phl.business.license_eligibility_report
+    evidence: { description: All three parts on file, sources: [uploaded_document] }
+    citation: City of Philadelphia (stress test case 1, Dec 2, 2026; NOT RE-CHECKED)
+
+  - id: phl.business.retail_food_license
+    name: Philadelphia Retail Food, Non-Permanent Location license
+    subject_kind: business
+    applies_if: { fact: subject.health_jurisdictions, in: [philadelphia] }
+    due: { event: start_operating }
+    depends_on: [phl.business.license_prerequisites]
+    validity: { kind: document_expiry, fallback: { years: 1 } }   # "renewed annually" (City rule)
+    evidence: { description: L&I food license, sources: [uploaded_document, city_license_lookup] }
+    citation: Philadelphia L&I (stress test case 1, Dec 2, 2026; NOT RE-CHECKED)
+    notes: >-
+      $179 a year as of Dec 2, 2026. Late fee of 1.5% of the fee per month,
+      starting 60 days after the due date. Fees are not modeled yet.
+    gaps:
+      - Confirm the annual term and whether the license is per business or per vehicle.
+
+  - id: phl.vehicle.plan_review
+    name: Philadelphia plan review for a mobile unit
+    subject_kind: vehicle
+    applies_if: { fact: subject.health_jurisdictions, in: [philadelphia] }
+    due: { event: equipment_install }
+    validity: { kind: one_time }
+    evidence: { description: Plan review approval, sources: [uploaded_document] }
+    citation: Philadelphia Department of Public Health, Office of Food Protection (stress test case 1; NOT RE-CHECKED)
+    notes: An inspection follows the plan review.
+    gaps:
+      - A change to an approved unit needs a new review; record it as a new equipment_install event.
+
+  - id: phl.vehicle.food_safety_certificate
+    name: Philadelphia Food Safety Certificate
+    subject_kind: vehicle
+    applies_if:
+      all:
+        - { fact: subject.health_jurisdictions, in: [philadelphia] }
+        - { not: { fact: related.owned_by.nonprofit_operator, equals: true } }
+    due: { event: first_sale }
+    validity: { kind: document_expiry }
+    evidence:
+      description: City of Philadelphia Food Safety Certificate (issued after an approved food manager course)
+      sources: [uploaded_document]
+    citation: >-
+      City of Philadelphia, "Take a food safety certification course" (read
+      Dec 14, 2026): "All food businesses in Philadelphia are required to
+      have at least one person certified in food safety at all times." $30
+      application; expired certificates can be renewed.
+    gaps:
+      - Validity period not stated on the City page.
+      - >-
+        Whether a Philadelphia certificate replaces or adds to the state
+        manager certificate, and whether the nonprofit exemption applies in
+        Philadelphia, is not confirmed.
+
+  - id: phl.vehicle.special_vending_district_license
+    name: Philadelphia special vending district license
+    subject_kind: vehicle
+    applies_if: { fact: subject.vending_district, exists: true }
+    due: { immediately: true }
+    validity: { kind: unknown }
+    evidence:
+      description: District license; an award letter naming the location is needed to apply
+      sources: [uploaded_document, city_license_lookup]
+    citation: Philadelphia L&I Vending Unit (stress test case 1; NOT RE-CHECKED)
+    notes: >-
+      Limited number, waitlists, Center City by lottery, not transferable.
+      University City trucks paid $3,483 per vehicle as of Dec 2, 2026.
+    gaps:
+      - Term not researched. Waitlist and lottery status need model v1 change 8 (places).
+
+  # --- The 4 city health bureaus and the ~97 local health departments ------
+
+  - id: allentown.vehicle.health_license
+    name: Allentown Bureau of Health food license
+    subject_kind: vehicle
+    applies_if: { fact: subject.health_jurisdictions, in: [allentown] }
+    due: { event: first_sale }
+    validity: { kind: unknown }
+    evidence: { description: Allentown mobile food license, sources: [uploaded_document] }
+    citation: >-
+      PA Department of Health list of municipal health departments (read Dec
+      14, 2026). Allentown's own rules NOT RESEARCHED.
+    gaps: [License term, plan review and fees not researched.]
+
+  - id: bethlehem.vehicle.health_license
+    name: Bethlehem Health Bureau food license
+    subject_kind: vehicle
+    applies_if: { fact: subject.health_jurisdictions, in: [bethlehem] }
+    due: { event: first_sale }
+    validity: { kind: unknown }
+    evidence: { description: Bethlehem mobile food license, sources: [uploaded_document] }
+    citation: >-
+      PA Department of Health list of municipal health departments (read Dec
+      14, 2026). Bethlehem Health Bureau's food license rules NOT RESEARCHED
+      (the city's separate fire permit is below).
+    gaps: [License term, plan review and fees not researched.]
+
+  - id: wilkes_barre.vehicle.health_license
+    name: Wilkes-Barre City Health Department food license
+    subject_kind: vehicle
+    applies_if: { fact: subject.health_jurisdictions, in: [wilkes_barre] }
+    due: { event: first_sale }
+    validity: { kind: unknown }
+    evidence: { description: Wilkes-Barre mobile food license, sources: [uploaded_document] }
+    citation: >-
+      PA Department of Health list of municipal health departments (read Dec
+      14, 2026). Rules NOT RESEARCHED.
+    gaps: [License term, plan review and fees not researched.]
+
+  - id: york.vehicle.health_license
+    name: York City Health Bureau food license
+    subject_kind: vehicle
+    applies_if: { fact: subject.health_jurisdictions, in: [york] }
+    due: { event: first_sale }
+    validity: { kind: unknown }
+    evidence: { description: York City mobile food license, sources: [uploaded_document] }
+    citation: >-
+      PA Department of Health list of municipal health departments (read Dec
+      14, 2026). Rules NOT RESEARCHED.
+    gaps: [License term, plan review and fees not researched.]
+
+  - id: local.vehicle.health_license
+    name: Local health department food license (other towns)
+    subject_kind: vehicle
+    applies_if: { fact: subject.health_jurisdictions, in: [other_local] }
+    due: { event: first_sale }
+    validity: { kind: unknown }
+    evidence:
+      description: Food license from the local health department for that town
+      sources: [uploaded_document]
+    citation: >-
+      PDA Local Health Department List 2024 (read Dec 14, 2026): "TOTAL 97
+      Local, 7 county, 4 Act 315 city". Where no county, city or local
+      health department is listed, PDA has jurisdiction.
+    notes: >-
+      One catch-all line for now. Examples from the list: Reading City,
+      Harrisburg City, Scranton City, State College Borough, Butler City.
+    gaps:
+      - >-
+        97 local departments are not modeled one by one. Needs places
+        (change 8) or a generated list of jurisdictions with their own ids.
+      - >-
+        The PDA list uses "**" for municipalities that bar home-based limited
+        food establishments; its column meanings should be confirmed.
+
+  # ===========================================================================
+  # LAYER 3a: COMMISSARY AND FIRE (truck equipment; local rules)
+  # ===========================================================================
+
+  - id: pa.vehicle.commissary_agreement
+    name: Commissary license or written agreement
+    subject_kind: vehicle
+    applies_if: { fact: subject.uses_commissary, equals: true }
+    due: { event: first_sale }
+    validity: { kind: unknown }
+    evidence:
+      description: >-
+        The commissary's own food license, plus a written agreement signed
+        by both sides when someone else owns the commissary
+      sources: [uploaded_document]
+    citation: >-
+      PDA Mobile Food Facility Operation Guide REV 03/2022: a commissary may
+      be needed for Types 2 to 4 and can be waived for a self-contained unit;
+      units report to it at least daily. Allegheny County Health Department
+      (Dec 14, 2026): commissaries need an annual ACHD permit, and "a written
+      commissary agreement is required" when another entity owns it, on the
+      county's form.
+    gaps:
+      - >-
+        The daily commissary visit log is a record, not a credential; not
+        modeled.
+      - Agreement term not researched; the commissary's own license could be tracked separately.
+
+  - id: pa.vehicle.fire_extinguisher_inspection
+    name: Fire extinguisher inspection tag
+    subject_kind: vehicle
+    applies_if: { fact: subject.cooks_with_fire_or_propane, equals: true }
+    due: { event: first_sale }
+    validity: { kind: document_expiry }
+    evidence: { description: Photo of the current extinguisher inspection tag (or a purchase receipt under 12 months old), sources: [uploaded_document] }
+    citation: >-
+      Local fire codes (not a statewide food rule). City of Bethlehem Food
+      Truck Permit packet (read Dec 14, 2026): extinguishers need "a current
+      inspection tag or a purchase receipt from the last 12 months". Lower
+      Gwynedd requires extinguishers (owner research, NOT RE-CHECKED).
+    gaps:
+      - >-
+        The yearly interval comes from NFPA 10 as adopted by each town, not
+        a state rule, so no pack fallback. A company policy can add one.
+
+  - id: pa.vehicle.hood_suppression_inspection
+    name: Hood fire-suppression system inspection
+    subject_kind: vehicle
+    applies_if: { fact: subject.has_hood_suppression, equals: true }
+    due: { event: first_sale }
+    validity: { kind: document_expiry }
+    evidence: { description: Fire-suppression inspection or test report (and hood cleaning records where asked), sources: [uploaded_document] }
+    citation: >-
+      Local fire codes. Bethlehem asks for hood cleaning records and "the
+      annual fire suppression test report" (read Dec 14, 2026). Pittsburgh's
+      requirements as reported by the owner's research mention suppression
+      records; the City page read Dec 14, 2026 does not.
+    gaps:
+      - Interval differs by code edition (often every 6 months under NFPA 96); towns disagree, so no fallback.
+
+  # ===========================================================================
+  # LAYER 3b: MUNICIPAL (only towns researched so far)
+  # ===========================================================================
+
+  - id: bethlehem.vehicle.mobile_food_vehicle_permit
+    name: Bethlehem mobile food vehicle permit (fire prevention)
+    subject_kind: vehicle
+    applies_if: { fact: subject.municipalities, in: [bethlehem] }
+    due: { event: first_sale }
+    # The truck must be inspected before its first vending event and its
+    # extinguishers and suppression system must be current.
+    depends_on: [pa.vehicle.fire_extinguisher_inspection, pa.vehicle.hood_suppression_inspection]
+    # "valid for calendar year": runs out on Dec 31 of the year issued.
+    validity: { kind: calendar_period, period: year }
+    evidence: { description: Bethlehem annual mobile food vehicle permit (after a fire inspection), sources: [uploaded_document] }
+    citation: >-
+      City of Bethlehem, Food Truck Permit and Regulations Information Packet
+      (read Dec 14, 2026; the packet carries no revision date). Annual permit
+      $100 plus fees; single-event permit $50, up to three days.
+    gaps:
+      - Single-event permits (up to 3 days) are not modeled; they belong on an event_booking once links exist.
+
+  - id: pittsburgh.business.tax_compliance_letter
+    name: Pittsburgh tax compliance letter
+    subject_kind: business
+    applies_if: { fact: subject.municipalities, in: [pittsburgh] }
+    due: { event: pittsburgh_vending_application }
+    validity: { kind: unknown }
+    evidence: { description: City of Pittsburgh Department of Finance tax compliance letter, sources: [uploaded_document] }
+    citation: >-
+      City of Pittsburgh vending page (read Dec 14, 2026): "This letter must
+      be issued by the Department of Finance and can take 5–10 business days
+      to process." A business registration confirmation alone does not count.
+    gaps:
+      - Whether the letter must be recent (a freshness window) is not stated.
+
+  - id: pittsburgh.business.vending_license
+    name: Pittsburgh vending license
+    subject_kind: business
+    applies_if: { fact: subject.municipalities, in: [pittsburgh] }
+    due: { event: pittsburgh_vending_application }
+    depends_on: [pittsburgh.business.tax_compliance_letter, pa.business.general_liability_insurance]
+    # "The Vending License is valid for one year."
+    validity: { kind: document_expiry, fallback: { years: 1 } }
+    evidence: { description: City of Pittsburgh vending license, sources: [uploaded_document] }
+    citation: >-
+      City of Pittsburgh vending page (read Dec 14, 2026): photo ID, tax
+      compliance letter, vehicle registration and setup photos, general
+      liability naming the City as certificate holder, workers' compensation
+      or a No-Employees Affidavit, and an Allegheny County Health Department
+      certificate. $137 a year.
+    gaps:
+      - >-
+        The license also needs the truck's ACHD permit, registration and
+        (from 2027) fire inspection, which live on the vehicle. Linking them
+        waits for change 8.
+      - The photo ID is checked by the City; the app must not store it (house rule 5).
+
+  - id: pittsburgh.vehicle.fire_inspection
+    name: Pittsburgh Bureau of Fire inspection (from Jan 1, 2027)
+    subject_kind: vehicle
+    # "Beginning January 1, 2027, a fire safety inspection from the City of
+    # Pittsburgh Bureau of Fire will be required" for trucks with cooking
+    # equipment. The engine has no "today is after" test, so this applies
+    # from the truck's first sale on or after that date. Trucks already
+    # selling get it through the gap below until change 6 (more anchors).
+    applies_if:
+      all:
+        - { fact: subject.municipalities, in: [pittsburgh] }
+        - { fact: subject.cooks_with_fire_or_propane, equals: true }
+        - { fact: event.first_sale, on_or_after: 2027-01-01 }
+    due: { event: first_sale }
+    validity: { kind: unknown }
+    evidence: { description: City of Pittsburgh Bureau of Fire inspection approval, sources: [uploaded_document] }
+    citation: City of Pittsburgh vending page (read Dec 14, 2026).
+    gaps:
+      - >-
+        Trucks that started selling before 2027 also need it at their next
+        renewal. Needs a renewal event on the vehicle, or links to the
+        business's vending application (change 8).
+      - Inspection term not stated.
+
+  # ===========================================================================
+  # LAYER 3c: THE ORGANIZER'S EVENT PACKET (one event_booking)
+  #   Each line applies only if the organizer asked for it. Each uses the
+  #   same credential type as the real credential, so attaching the truck's
+  #   or business's existing record to the booking satisfies it (the
+  #   change-8 work-around explained at the top). All are due on the
+  #   packet deadline.
+  #   Shared gap on lines with an end date: the engine checks validity as of
+  #   today, not "still valid on the event day". Until that is added, the
+  #   app should warn when a document runs out before event_day.
+  # ===========================================================================
+
+  - id: event.health_license
+    name: Food license for the event's health jurisdiction
+    subject_kind: event_booking
+    applies_if: { fact: subject.organizer_asks, in: [health_license] }
+    due: { event: packet_due }
+    # Any of the food licenses in layer 2 can be attached here. Which one is
+    # RIGHT depends on the event's address, which a reviewer checks (gap).
+    credential_type: pa.vehicle.health_license.pda
+    also_satisfied_by:
+      - allegheny.vehicle.health_permit
+      - bucks.vehicle.health_license
+      - chester.vehicle.health_license
+      - delaware.vehicle.health_license
+      - erie.vehicle.health_license
+      - montgomery.vehicle.health_license
+      - phl.business.retail_food_license
+      - allentown.vehicle.health_license
+      - bethlehem.vehicle.health_license
+      - wilkes_barre.vehicle.health_license
+      - york.vehicle.health_license
+      - local.vehicle.health_license
+    validity: { kind: document_expiry }
+    evidence:
+      description: >-
+        The truck's food license FROM THE EVENT'S jurisdiction (see
+        event_health_jurisdiction). A license from another department does
+        not count: there is no reciprocity.
+      sources: [uploaded_document]
+    citation: >-
+      PDA Mobile Food Facility Operation Guide REV 03/2022: no reciprocity
+      between local health departments, or between them and PDA. Allegheny
+      County Parks asks for a health department permit (owner research, NOT
+      RE-CHECKED).
+    gaps:
+      - >-
+        The engine cannot yet check that the license's issuer matches the
+        event's jurisdiction; a reviewer must. Needs change 8 (places).
+      - >-
+        A temporary event permit (PDA: up to 14 days) may be needed instead
+        when the truck has no license in that jurisdiction; not modeled.
+
+  - id: event.food_manager_certificate
+    name: Food manager certificate copy
+    subject_kind: event_booking
+    applies_if: { fact: subject.organizer_asks, in: [food_manager_certificate] }
+    due: { event: packet_due }
+    credential_type: pa.vehicle.food_manager_certificate
+    also_satisfied_by: [phl.vehicle.food_safety_certificate]
+    validity: { kind: document_expiry }
+    evidence: { description: The certified food manager's certificate, sources: [uploaded_document] }
+    citation: Organizer practice; the underlying rule is pa.vehicle.food_manager_certificate.
+
+  - id: event.sales_tax_license
+    name: Sales tax license copy
+    subject_kind: event_booking
+    applies_if: { fact: subject.organizer_asks, in: [sales_tax_license] }
+    due: { event: packet_due }
+    credential_type: pa.business.sales_tax_license
+    validity: { kind: unknown }
+    evidence: { description: PA sales tax license, sources: [uploaded_document] }
+    citation: Allegheny County Parks vendor packet (owner research, NOT RE-CHECKED); underlying rule pa.business.sales_tax_license.
+
+  - id: event.certificate_of_insurance
+    name: Certificate of insurance (general liability)
+    subject_kind: event_booking
+    applies_if: { fact: subject.organizer_asks, in: [certificate_of_insurance] }
+    due: { event: packet_due }
+    credential_type: pa.business.general_liability_insurance
+    validity: { kind: document_expiry }
+    evidence:
+      description: Certificate of insurance, usually with the organizer as certificate holder
+      sources: [insurer_certificate, uploaded_document]
+    citation: Organizer practice (owner research; Lower Gwynedd and Warwick Township examples NOT RE-CHECKED).
+    gaps:
+      - Required limits and the certificate-holder name are per organizer; not modeled.
+
+  - id: event.additional_insured
+    name: Organizer named as additional insured
+    subject_kind: event_booking
+    applies_if: { fact: subject.organizer_asks, in: [additional_insured] }
+    due: { event: packet_due }
+    # Its OWN credential type: a generic certificate does NOT satisfy this.
+    # The insurer must add the organizer to the policy (an endorsement).
+    validity: { kind: document_expiry }
+    evidence:
+      description: >-
+        A certificate or endorsement from the insurer that names THIS
+        organizer as additional insured
+      sources: [insurer_certificate, uploaded_document]
+    citation: >-
+      Owner research: Lower Gwynedd and Warwick Township require the
+      organizer or town to be named as additional insured (NOT RE-CHECKED).
+    gaps:
+      - The engine cannot read who is named; a reviewer must check it matches organizer_name.
+
+  - id: event.auto_insurance
+    name: Auto insurance copy
+    subject_kind: event_booking
+    applies_if: { fact: subject.organizer_asks, in: [auto_insurance] }
+    due: { event: packet_due }
+    credential_type: pa.vehicle.auto_insurance
+    validity: { kind: document_expiry }
+    evidence: { description: Commercial auto insurance card for the booked truck, sources: [insurer_certificate, uploaded_document] }
+    citation: Organizer practice; underlying rule pa.vehicle.auto_insurance.
+
+  - id: event.workers_comp
+    name: Workers' compensation certificate (or no-employees statement)
+    subject_kind: event_booking
+    applies_if: { fact: subject.organizer_asks, in: [workers_comp] }
+    due: { event: packet_due }
+    credential_type: pa.business.workers_comp
+    validity: { kind: document_expiry }
+    evidence: { description: Workers' compensation certificate, sources: [insurer_certificate, uploaded_document] }
+    citation: Organizer practice; Pittsburgh accepts a No-Employees Affidavit instead (City vending page, Dec 14, 2026).
+    gaps:
+      - >-
+        A business with no employees cannot meet this line today; a
+        "no-employees statement" credential type should be added once the
+        format can say "either this or that" for packet lines.
+
+  - id: event.w9
+    name: W-9 sent to the organizer
+    subject_kind: event_booking
+    applies_if: { fact: subject.organizer_asks, in: [w9] }
+    due: { event: packet_due }
+    validity: { kind: one_time }
+    evidence:
+      description: >-
+        The owner's statement that the W-9 was sent to this organizer, and
+        when. The W-9 itself is never stored (house rule 5).
+      sources: [owner_statement]
+    citation: Allegheny County Parks vendor packet (owner research, NOT RE-CHECKED).
+
+  - id: event.fire_inspection
+    name: Fire inspection or permit for the event
+    subject_kind: event_booking
+    applies_if: { fact: subject.organizer_asks, in: [fire_inspection] }
+    due: { event: packet_due }
+    validity: { kind: unknown }
+    evidence: { description: Fire marshal inspection or permit accepted by this event's town, sources: [uploaded_document] }
+    citation: >-
+      Local fire marshals (Bethlehem permit and Pittsburgh inspection above;
+      Lower Gwynedd fire marshal inspections per owner research, NOT
+      RE-CHECKED).
+    gaps:
+      - Which town's inspection counts at which event is not modeled (change 8).
+
+  - id: event.extinguisher_and_suppression_records
+    name: Extinguisher tags and suppression records
+    subject_kind: event_booking
+    applies_if: { fact: subject.organizer_asks, in: [extinguisher_and_suppression_records] }
+    due: { event: packet_due }
+    credential_type: pa.vehicle.fire_extinguisher_inspection
+    also_satisfied_by: [pa.vehicle.hood_suppression_inspection]
+    validity: { kind: document_expiry }
+    evidence:
+      description: Current extinguisher tag photo and, if the truck has a hood, the suppression report
+      sources: [uploaded_document]
+    citation: Organizer and fire marshal practice; underlying rules pa.vehicle.fire_extinguisher_inspection and pa.vehicle.hood_suppression_inspection.
+    gaps:
+      - >-
+        Either record satisfies this line today; it should need BOTH when the
+        truck has a hood. Needs a per-booking bundle that reads the truck's
+        attributes, or change 8.
+
+  - id: event.local_vendor_license
+    name: Local vendor or business license
+    subject_kind: event_booking
+    applies_if: { fact: subject.organizer_asks, in: [local_vendor_license] }
+    due: { event: packet_due }
+    validity: { kind: unknown }
+    evidence:
+      description: The town's business privilege, vendor or vending license
+      sources: [uploaded_document]
+    citation: >-
+      PA has no general state business license (PA business hub, per owner
+      research), but towns may: Warwick Township business license, Abington
+      mobile food vendor and location licenses (owner research, NOT
+      RE-CHECKED); Pittsburgh vending license (above).
+    gaps:
+      - Each town's license is not modeled separately yet.
+
+  - id: event.vehicle_registration
+    name: Vehicle registration copy
+    subject_kind: event_booking
+    applies_if: { fact: subject.organizer_asks, in: [vehicle_registration] }
+    due: { event: packet_due }
+    credential_type: pa.vehicle.registration
+    validity: { kind: document_expiry }
+    evidence: { description: Registration card for the booked truck, sources: [uploaded_document] }
+    citation: >-
+      Warwick Township, Hanover Borough (owner research, NOT RE-CHECKED).
+      A West Chester ordinance also lists a driver's license; the app records
+      only that it was shown, never the number or image (house rule 5).
+
+  - id: event.commissary_agreement
+    name: Commissary license or agreement copy
+    subject_kind: event_booking
+    applies_if: { fact: subject.organizer_asks, in: [commissary_agreement] }
+    due: { event: packet_due }
+    credential_type: pa.vehicle.commissary_agreement
+    validity: { kind: unknown }
+    evidence: { description: Commissary license or signed agreement, sources: [uploaded_document] }
+    citation: Organizer practice; underlying rule pa.vehicle.commissary_agreement.
+
+  - id: event.vendor_application
+    name: Organizer's vendor application (menu, truck size, power and water)
+    subject_kind: event_booking
+    applies_if: { fact: subject.organizer_asks, in: [vendor_application] }
+    due: { event: packet_due }
+    validity: { kind: one_time }
+    evidence: { description: The organizer's completed vendor form, sources: [uploaded_document, owner_statement] }
+    citation: >-
+      Not a certification, but usually part of the packet. Allegheny County
+      Parks (menu, vehicle description) and Lower Gwynedd (dimensions, power
+      source), owner research, NOT RE-CHECKED.
+
+  # One line the organizer and the truck both care about: "is the packet
+  # complete?" Lines the organizer did not ask for are not_applicable and
+  # are skipped by the bundle.
+  - id: event.packet_complete
+    name: Event packet complete
+    subject_kind: event_booking
+    due: { event: packet_due }
+    validity:
+      kind: all_parts
+      parts:
+        - event.health_license
+        - event.food_manager_certificate
+        - event.sales_tax_license
+        - event.certificate_of_insurance
+        - event.additional_insured
+        - event.auto_insurance
+        - event.workers_comp
+        - event.w9
+        - event.fire_inspection
+        - event.extinguisher_and_suppression_records
+        - event.local_vendor_license
+        - event.vehicle_registration
+        - event.commissary_agreement
+        - event.vendor_application
+    evidence: { description: Every requested document on file, sources: [uploaded_document] }
+    citation: Organizer practice ("a packet, not one certificate").

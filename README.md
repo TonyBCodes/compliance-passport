@@ -21,7 +21,9 @@ Full reasoning and costs: https://claude.ai/artifact/HCHBmLmUZastyXEVS1JXqx
 ## Folders
 
 - `rule-packs/` — one folder per pack, e.g. `us-mi-afc/` (Michigan adult foster care)
-  and `us-pa-phl-food-truck/` (Philadelphia food trucks).
+  and `us-pa-food-truck/` (Pennsylvania food trucks: statewide, health
+  jurisdictions and event packets; see `docs/pa-food-truck-pack.md`).
+  `us-pa-phl-food-truck/` holds the earlier Philadelphia-only draft as a record.
 - `src/engine/` — the engine: rule-pack schema and loader, and the evaluator.
 - `supabase/migrations/` — the database schema, with row-level security.
 - `tests/` — engine tests and the row-level security tests.
