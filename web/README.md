@@ -8,7 +8,7 @@ the two can change without stepping on each other.
 
 | Path | What it is |
 |---|---|
-| `src/config/brand.ts` | **Every name, word and price on the landing page.** The product name is a placeholder (`YourBrand`); change it here. One brand per industry: `afc` (Michigan adult foster care, the default) and `foodtruck` (Philadelphia). |
+| `src/config/brand.ts` | **Every name, word and price on the landing page.** The product name (Kredle) is set here, so renaming is a one-line change. One brand per industry: `afc` (Michigan adult foster care, the default) and `foodtruck` (Philadelphia). |
 | `src/app/page.tsx` | The landing page (`/`). Puts the sections in order. |
 | `src/components/landing/` | One file per landing-page section. |
 | `src/app/signup`, `src/app/login` | Sign-up and log-in pages. |

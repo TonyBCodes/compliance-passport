@@ -2,8 +2,9 @@
  * brand.ts — every name, word and price shown on the landing page lives here.
  *
  * Why this file exists:
- *   - The product name is still undecided ("Compliance Passport" is only a
- *     working name and is taken). Changing `name` below renames the whole site.
+ *   - The product name is Kredle (chosen by the owner on Dec 14, 2026 ET;
+ *     "Compliance Passport" was only a working name). Changing `name` below
+ *     renames the whole site.
  *   - The plan is one brand per industry. Each industry gets its own `Brand`
  *     object (Michigan adult foster care first, Philadelphia food trucks next).
  *     The page code never mentions an industry; it only reads from here.
@@ -48,7 +49,7 @@ export type PreviewItem = {
 
 /** Everything one industry brand needs to fill the landing page. */
 export type Brand = {
-  /** Product name. PLACEHOLDER: swap when the real name is chosen. */
+  /** Product name, shown in the logo, page titles and footer. */
   name: string;
   /** One short line under the name in the footer and browser tab. */
   tagline: string;
@@ -81,7 +82,7 @@ export type Brand = {
  * Pricing for AFC is NOT decided yet, so the cards say so honestly.
  */
 const afc: Brand = {
-  name: 'YourBrand', // PLACEHOLDER name: change me in one place.
+  name: 'Kredle', // The product name. Change it here to rename the site.
   tagline: 'Staff and home compliance for adult foster care',
   eyebrow: 'Built for Michigan adult foster care',
   headline: 'Never be caught off guard by an *expired credential* again.',
@@ -205,7 +206,9 @@ const afc: Brand = {
  * Not shown unless NEXT_PUBLIC_BRAND=foodtruck.
  */
 const foodtruck: Brand = {
-  name: 'YourTruckBrand', // PLACEHOLDER name for the food truck brand.
+  // The food truck brand uses the same name for now. The plan is one brand
+  // per industry, so this may get its own name before that market opens.
+  name: 'Kredle',
   tagline: 'Permits and licenses for food trucks, handled',
   eyebrow: 'Built for Philadelphia food trucks',
   headline: 'Keep every permit current and *roll up to any event* ready.',
