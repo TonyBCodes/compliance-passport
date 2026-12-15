@@ -22,7 +22,9 @@ import { readFile } from 'node:fs/promises';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 import {
+  companyPolicySchema,
   rulePackSchema,
+  type CompanyPolicy,
   type Condition,
   type LeafCondition,
   type Requirement,
@@ -316,4 +318,43 @@ function evaluationOrderFor(requirements: Requirement[]): {
 
   for (const r of requirements) visit(r.id, []);
   return { order, cycleProblem };
+}
+
+/**
+ * loadCompanyPolicy — checks one company's policy against the pack it goes
+ * with.
+ * Takes: the policy as plain data (from YAML or the database's JSON) and
+ * the LoadedPack. Returns: the checked policy. Throws: RulePackError.
+ * Why: a policy that names a requirement that does not exist (a typo), or
+ * one whose rule does not read an end date from the card, would silently do
+ * nothing. Better to refuse it and say why.
+ */
+export function loadCompanyPolicy(raw: unknown, loaded: LoadedPack, label = 'company policy'): CompanyPolicy {
+  const parsed = companyPolicySchema.safeParse(raw);
+  if (!parsed.success) throw new RulePackError(formatZodIssues(parsed.error), label);
+  const policy = parsed.data;
+  const problems: string[] = [];
+  if (policy.pack_id !== loaded.pack.pack.id) {
+    problems.push(`policy is for pack "${policy.pack_id}", not "${loaded.pack.pack.id}"`);
+  }
+  for (const reqId of Object.keys(policy.fallbacks)) {
+    const req = loaded.requirementsById.get(reqId);
+    if (!req) problems.push(`fallbacks names unknown requirement "${reqId}"`);
+    else if (req.validity.kind !== 'document_expiry') {
+      problems.push(`fallbacks: "${reqId}" does not read an end date from a document, so a fallback has no effect`);
+    }
+  }
+  if (problems.length) throw new RulePackError(problems, label);
+  return policy;
+}
+
+/** loadCompanyPolicyYaml — the same, starting from YAML text. */
+export function loadCompanyPolicyYaml(yamlText: string, loaded: LoadedPack, label = 'company policy'): CompanyPolicy {
+  let raw: unknown;
+  try {
+    raw = parseYaml(yamlText);
+  } catch (err) {
+    throw new RulePackError([`not valid YAML: ${(err as Error).message}`], label);
+  }
+  return loadCompanyPolicy(raw, loaded, label);
 }

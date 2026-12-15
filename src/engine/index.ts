@@ -5,8 +5,15 @@
  */
 export * from './dates.js';
 export * from './types.js';
-export { rulePackSchema, VERIFICATION_LEVELS } from './rule-pack/schema.js';
-export type { RulePack, Requirement, Condition, Source, Period } from './rule-pack/schema.js';
-export { loadRulePack, loadRulePackFile, RulePackError, type LoadedPack } from './rule-pack/loader.js';
+export { rulePackSchema, companyPolicySchema, VERIFICATION_LEVELS } from './rule-pack/schema.js';
+export type { RulePack, Requirement, Condition, Source, Period, CompanyPolicy } from './rule-pack/schema.js';
+export {
+  loadRulePack,
+  loadRulePackFile,
+  loadCompanyPolicy,
+  loadCompanyPolicyYaml,
+  RulePackError,
+  type LoadedPack,
+} from './rule-pack/loader.js';
 export { evaluate, STATUS_SEVERITY } from './evaluator/evaluate.js';
 export { evaluateCondition, resolveFact } from './evaluator/conditions.js';

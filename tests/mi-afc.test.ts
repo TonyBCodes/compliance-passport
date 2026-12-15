@@ -5,13 +5,26 @@
  * the results never change with the calendar.
  */
 import { beforeAll, describe, expect, it } from 'vitest';
-import { evaluate, type EvaluationInput, type LoadedPack, type Subject } from '../src/engine/index.js';
+import { readFile } from 'node:fs/promises';
+import {
+  evaluate,
+  loadCompanyPolicyYaml,
+  type CompanyPolicy,
+  type EvaluationInput,
+  type LoadedPack,
+  type Subject,
+} from '../src/engine/index.js';
 import { credential, miAfc, resultFor } from './helpers.js';
 
 const TODAY = '2026-12-15';
 let pack: LoadedPack;
+let examplePolicy: CompanyPolicy;
 beforeAll(async () => {
   pack = await miAfc();
+  examplePolicy = loadCompanyPolicyYaml(
+    await readFile('company-policies/example-mi-afc-operator.yaml', 'utf8'),
+    pack,
+  );
 });
 
 const plainHome: Subject = { id: 'home-1', kind: 'home', attributes: { specially_certified: false } };
@@ -46,13 +59,31 @@ describe('Michigan AFC: a direct care worker', () => {
     expect(firstAid.days_until_expiry).toBe(16);
   });
 
-  it("falls back to the owner's 2-year policy when a card shows no end date", () => {
+  it('asks a person to decide when a CPR card shows no end date and there is no company policy', () => {
+    // No state or county period is in the pack yet, so the engine will not guess.
     const report = evaluate(pack, directCareWorker({
       credentials: [credential('mi-afc.dcs.cpr', { issued_on: '2025-03-01' })],
     }));
+    expect(resultFor(report, 'mi-afc.dcs.cpr').status).toBe('needs_review');
+  });
+
+  it("uses the company's own 2-year policy, with a warning, when the card shows no end date", () => {
+    const report = evaluate(pack, directCareWorker({
+      credentials: [credential('mi-afc.dcs.cpr', { issued_on: '2025-03-01' })],
+    }), examplePolicy);
     const cpr = resultFor(report, 'mi-afc.dcs.cpr');
     expect(cpr.valid_until).toBe('2027-03-01');
     expect(cpr.status).toBe('met');
+    expect(cpr.warnings.join()).toMatch(/comes from your company policy/);
+  });
+
+  it('lets the date on the card beat the company policy', () => {
+    const report = evaluate(pack, directCareWorker({
+      credentials: [credential('mi-afc.dcs.cpr', { issued_on: '2025-03-01', expires_on: '2026-03-31' })],
+    }), examplePolicy);
+    const cpr = resultFor(report, 'mi-afc.dcs.cpr');
+    expect(cpr.status).toBe('expired');
+    expect(cpr.warnings.join()).not.toMatch(/company policy/);
   });
 
   it('flags one-time trainings that are overdue', () => {
@@ -223,6 +254,11 @@ describe('Michigan AFC: a home', () => {
     const drills = resultFor(report, 'mi-afc.home.drills');
     expect(drills.status).toBe('expiring_soon'); // quarter ends Dec 31, 16 days away
     expect(drills.valid_until).toBe('2026-12-31');
+  });
+
+  it("uses the state's one-year term when a license shows no date", () => {
+    const report = evaluate(pack, home([credential('mi-afc.home.license', { issued_on: '2026-03-01' })]));
+    expect(resultFor(report, 'mi-afc.home.license').valid_until).toBe('2027-03-01');
   });
 
   it('caps a license confirmed only by upload below level 4', () => {

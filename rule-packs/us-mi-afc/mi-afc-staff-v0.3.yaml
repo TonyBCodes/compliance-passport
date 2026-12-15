@@ -165,23 +165,26 @@ requirements:
     subject_kind: person
     applies_if: { fact: subject.roles, equals: direct_care_staff }
     due: { event: start_independent_work }
-    # The card carries its own end date. If it has none, fall back to the
-    # owner's company policy of 2 years (not law).
-    validity: { kind: document_expiry, fallback: { years: 2 }, fallback_basis: operator_policy }
+    # The card carries its own end date. No state or county period has been
+    # found yet, so the pack sets no fallback. A company can set its own in
+    # its company policy (see company-policies/).
+    validity: { kind: document_expiry }
     evidence: { description: First aid card or certificate, sources: [uploaded_certificate] }
     citation: R 400.629(5)(b); standards in R 400.629(6)
     source_origin: csv
     gaps:
       - >-
         Rule requires "nationally recognized standards" and a "current" record
-        but sets no interval. The 2-year fallback is the owner's policy.
+        but sets no interval. Owner (Dec 14, 2026): renewal periods are
+        usually set by the state or county. Find the Michigan or county rule
+        and put its period here as the fallback.
 
   - id: mi-afc.dcs.cpr
     name: CPR, including a hands-on demonstration
     subject_kind: person
     applies_if: { fact: subject.roles, equals: direct_care_staff }
     due: { event: start_independent_work }
-    validity: { kind: document_expiry, fallback: { years: 2 }, fallback_basis: operator_policy }
+    validity: { kind: document_expiry }
     evidence:
       description: CPR card showing an in-person skills check
       sources: [uploaded_certificate, lara_cpr_provider_list]
@@ -191,7 +194,9 @@ requirements:
       Check the issuer against LARA's accepted CPR providers, and that an
       online course had an in-person skills test. A match is level 4.
     gaps:
-      - Same as first aid. No interval in the rule; read it from the card.
+      - >-
+        Same as first aid: no interval found in the rule yet. Find the state
+        or county period (owner says one usually exists).
       - Confirm LARA's accepted-provider list is still current.
 
   - id: mi-afc.dcs.personal_care
@@ -497,13 +502,17 @@ requirements:
     name: AFC home license
     subject_kind: home
     due: { immediately: true }
-    # Owner, Dec 14, 2026: renews annually. The date on the license wins.
-    validity: { kind: document_expiry, fallback: { years: 1 }, fallback_basis: operator_policy }
+    # Owner, Dec 14, 2026: renews annually, set by the state. The date on the
+    # license wins; one year is used only if the license shows no date.
+    validity: { kind: document_expiry, fallback: { years: 1 } }
     evidence: { description: License certificate, sources: [uploaded_certificate, lara_facility_lookup] }
     citation: AFC Licensing Act (license types and term not yet researched)
     source_origin: afc_systems_design
     gaps:
       - License types (family, small group, large group) not yet researched.
+      - >-
+        Verify the 1-year term against the AFC Licensing Act or LARA (owner
+        says it is state-set; not yet checked against the rule text).
 
   # Drills: once each calendar quarter on EACH shift. One requirement per
   # shift, bundled, so a missing shift is visible.

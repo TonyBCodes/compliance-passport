@@ -135,12 +135,14 @@ comment on column public.rule_pack_versions.registered_at is 'When the server fi
 create table public.company_rule_packs (
   company_id uuid not null references public.companies (id) on delete cascade,
   pack_id    text not null,
+  policy     jsonb not null default '{}'::jsonb check (jsonb_typeof(policy) = 'object'),
   enabled_at timestamptz not null default now(),
   primary key (company_id, pack_id)
 );
 comment on table public.company_rule_packs is 'The rule packs a company uses, e.g. a Michigan AFC operator turns on us-mi-afc. The engine evaluates the company''s subjects against these packs.';
 comment on column public.company_rule_packs.company_id is 'The company that turned the pack on.';
 comment on column public.company_rule_packs.pack_id is 'The pack''s id, e.g. us-mi-afc. The newest loaded version is used unless pinned later.';
+comment on column public.company_rule_packs.policy is 'The company''s own choices for this pack, such as fallback periods for cards with no end date. Not law: state and county rules live in the pack. Checked by the engine (loadCompanyPolicy) before use.';
 comment on column public.company_rule_packs.enabled_at is 'When the company turned the pack on.';
 
 -- -----------------------------------------------------------------------------

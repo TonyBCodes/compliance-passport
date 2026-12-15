@@ -4,7 +4,7 @@
  * test changes one thing so a failure points at one feature.
  */
 import { describe, expect, it } from 'vitest';
-import { evaluate, loadRulePack, type EvaluationInput } from '../src/engine/index.js';
+import { evaluate, loadCompanyPolicy, loadRulePack, RulePackError, type EvaluationInput } from '../src/engine/index.js';
 import { miniPack, toYaml } from './fixtures/mini-pack.js';
 import { credential, resultFor } from './helpers.js';
 
@@ -150,5 +150,34 @@ describe('choosing among several credentials', () => {
     const pack = packWith();
     const input = maker({ credentials: [upload('w.safety', { id: 'c1', issued_on: '2026-06-01' })] });
     expect(evaluate(pack, input)).toEqual(evaluate(pack, input));
+  });
+});
+
+describe('company policy: a company\'s own choices, kept out of the rule pack', () => {
+  const docPack = () => packWith((p) => (p.requirements[0].validity = { kind: 'document_expiry' }));
+
+  it("a state or county fallback in the pack beats the company's", () => {
+    const pack = packWith((p) => (p.requirements[0].validity = { kind: 'document_expiry', fallback: { years: 1 } }));
+    const policy = loadCompanyPolicy({ pack_id: 'test-widgets', fallbacks: { 'w.safety': { years: 5 } } }, pack);
+    const r = resultFor(evaluate(pack, maker({ credentials: [upload('w.safety', { issued_on: '2026-06-01' })] }), policy), 'w.safety');
+    expect(r.valid_until).toBe('2027-06-01');
+    expect(r.warnings.join()).not.toMatch(/company policy/);
+  });
+
+  it('refuses a policy for another pack, an unknown requirement, or a rule with no document date', () => {
+    const pack = docPack();
+    const problems = (raw: unknown) => {
+      try {
+        loadCompanyPolicy(raw, pack);
+        return '';
+      } catch (err) {
+        return (err as RulePackError).problems.join('\n');
+      }
+    };
+    expect(problems({ pack_id: 'other-pack', fallbacks: {} })).toMatch(/not "test-widgets"/);
+    expect(problems({ pack_id: 'test-widgets', fallbacks: { 'w.safty': { years: 1 } } })).toMatch(/unknown requirement/);
+    const oneTime = packWith((p) => (p.requirements[0].validity = { kind: 'one_time' }));
+    expect(() => loadCompanyPolicy({ pack_id: 'test-widgets', fallbacks: { 'w.safety': { years: 1 } } }, oneTime)).toThrow(/has no effect/);
+    expect(problems({ pack_id: 'test-widgets', fallbacks: {}, extra: 1 })).toMatch(/extra/);
   });
 });

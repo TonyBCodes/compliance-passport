@@ -25,6 +25,7 @@ Full reasoning and costs: https://claude.ai/artifact/HCHBmLmUZastyXEVS1JXqx
 - `src/engine/` — the engine: rule-pack schema and loader, and the evaluator.
 - `supabase/migrations/` — the database schema, with row-level security.
 - `tests/` — engine tests and the row-level security tests.
+- `company-policies/` — example company policy: one company's own choices, kept out of the rule packs.
 - `docs/` — design notes. Start with `docs/engine-v1.md`.
 
 ## Running the checks

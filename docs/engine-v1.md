@@ -49,8 +49,20 @@ Two rules keep the engine honest:
 - Links across subject kinds (a truck's permit depending on the business's
   tax account). The loader refuses these for now (needs change 8).
 - Company-specific requirements (the "company" requirement source in the
-  AFC pack). The owner's policy periods are used only as fallbacks inside the
-  AFC pack for now.
+  AFC pack), such as a company choosing to renew a one-time training.
+- County-specific renewal periods (needs change 8, places).
+
+## Rule packs and company policies
+
+Renewal periods are normally set by the state or county, so they live in
+the rule pack and apply to every customer. A company's own choice where the
+rules are silent (for example "treat a CPR card with no date as good for 2
+years") lives in a **company policy**: `company-policies/` holds an example,
+and the app stores each company's policy in `company_rule_packs.policy`.
+
+For a card's end date the engine uses, in order: the date printed on the
+card, the pack's fallback (a state or county rule), the company policy's
+fallback (with a warning), and otherwise asks a person (`needs_review`).
 - The document pipeline, the web app, reminders and payments.
 
 ## Running it

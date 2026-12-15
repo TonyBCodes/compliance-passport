@@ -1,0 +1,26 @@
+# =============================================================================
+# Example company policy for the Michigan AFC rule pack
+# Tuesday, Dec 15, 2026 (US Eastern)
+#
+# WHAT THIS FILE IS
+#   One company's OWN choices, kept separate from the rule pack. The rule
+#   pack holds what the state or county requires and is shared by every
+#   customer. A company policy holds what one company decided for itself
+#   where the rules are silent. In the app this lives in the database
+#   (company_rule_packs.policy); this file is an example and a test fixture.
+#
+# WHERE THESE NUMBERS CAME FROM
+#   The owner's own tracking defaults from the old Arvon Resources data
+#   (policy, not law). The engine uses a fallback here only when the card
+#   shows no end date AND the rule pack sets no state or county period, and
+#   it adds a warning saying the date came from company policy.
+# =============================================================================
+pack_id: us-mi-afc
+fallbacks:
+  mi-afc.dcs.cpr: { years: 2 }
+  mi-afc.dcs.first_aid: { years: 2 }
+notes: >-
+  The owner's old data also renewed TB tests and medication administration
+  every 365 days and background checks every 730 days. Those rules are
+  one-time (or unknown) in the pack, so a company-required renewal is a
+  company requirement, which the engine does not support yet.

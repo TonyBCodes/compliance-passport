@@ -155,7 +155,7 @@ requirements:
     due: { event: start_operating }
     # Stress-test break B1: the license needs the prerequisites first.
     depends_on: [phl.business.license_prerequisites]
-    validity: { kind: document_expiry, fallback: { years: 1 }, fallback_basis: law }
+    validity: { kind: document_expiry, fallback: { years: 1 } }   # "renewed annually" (City rule)
     evidence: { description: L&I food license, sources: [uploaded_document, city_license_lookup] }
     citation: Philadelphia L&I (stress test case 1)
     notes: >-

@@ -36,7 +36,7 @@ import {
   type IsoDate,
 } from '../dates.js';
 import type { LoadedPack } from '../rule-pack/loader.js';
-import type { Requirement, Source } from '../rule-pack/schema.js';
+import type { CompanyPolicy, Requirement, Source } from '../rule-pack/schema.js';
 import type {
   CredentialRecord,
   EvaluationInput,
@@ -67,11 +67,16 @@ const GOOD_STANDING: RequirementStatus[] = ['met', 'expiring_soon', 'not_applica
 
 /**
  * evaluate — works out every requirement's status for one subject.
- * Takes: a LoadedPack (from loader.ts) and the facts (EvaluationInput).
+ * Takes: a LoadedPack (from loader.ts), the facts (EvaluationInput), and
+ * optionally the company's own policy (checked by loadCompanyPolicy).
  * Returns: an EvaluationReport, stamped with the pack's id, version and hash
  * so the result can always be traced to the exact rules used.
  */
-export function evaluate(loaded: LoadedPack, input: EvaluationInput): EvaluationReport {
+export function evaluate(
+  loaded: LoadedPack,
+  input: EvaluationInput,
+  policy?: CompanyPolicy,
+): EvaluationReport {
   const { pack, requirementsById, evaluationOrder } = loaded;
   const sources = new Map(pack.sources.map((s) => [s.id, s]));
   // The first (largest) reminder tier decides when "expiring soon" starts.
@@ -84,7 +89,7 @@ export function evaluate(loaded: LoadedPack, input: EvaluationInput): Evaluation
   for (const reqId of evaluationOrder) {
     const req = requirementsById.get(reqId)!;
     if (req.subject_kind !== input.subject.kind) continue; // other subject kinds
-    done.set(reqId, evaluateOne(req, input, sources, soonDays, done));
+    done.set(reqId, evaluateOne(req, input, sources, soonDays, done, policy));
   }
 
   // Report in the order the pack lists them, which is how authors group them.
@@ -109,6 +114,7 @@ function evaluateOne(
   sources: Map<string, Source>,
   soonDays: number,
   done: Map<string, RequirementResult>,
+  policy?: CompanyPolicy,
 ): RequirementResult {
   const result: RequirementResult = {
     requirement_id: req.id,
@@ -204,10 +210,15 @@ function evaluateOne(
     }
 
     // Step 5a: when does this proof run out?
-    const end = validUntil(req, cred);
+    const end = validUntil(req, cred, policy);
     if (end === 'no_end_date') {
       noEndDate = cred;
       continue;
+    }
+    if (usesCompanyFallback(req, cred, policy)) {
+      result.warnings.push(
+        `Credential ${cred.id} shows no end date; its end date comes from your company policy, not from a state or county rule.`,
+      );
     }
     (cred.review_status === 'verified' ? verified : pending).push({ cred, level, validUntil: end });
   }
@@ -255,7 +266,7 @@ function evaluateOne(
     result.reasons.push(
       waiting
         ? `Credential ${waiting.cred.id} has not been reviewed yet.`
-        : `Credential ${noEndDate!.id} shows no end date and the rule gives no fallback period, so a person must decide how long it lasts.`,
+        : `Credential ${noEndDate!.id} shows no end date, and neither the rule nor your company policy gives a fallback period, so a person must decide how long it lasts.`,
     );
     return withDependencies(req, result, done);
   }
@@ -293,8 +304,10 @@ function evaluateOne(
  * validUntil — the last day a credential is good for under this rule.
  * Returns: a date, null for "never expires", or "no_end_date" when the rule
  * needs a printed end date that the credential does not have.
+ * For a document_expiry rule the order is: the card's own date, then the
+ * pack's fallback (a state or county rule), then the company policy's.
  */
-function validUntil(req: Requirement, cred: CredentialRecord): IsoDate | null | 'no_end_date' {
+function validUntil(req: Requirement, cred: CredentialRecord, policy?: CompanyPolicy): IsoDate | null | 'no_end_date' {
   const v = req.validity;
   switch (v.kind) {
     case 'one_time':
@@ -307,6 +320,10 @@ function validUntil(req: Requirement, cred: CredentialRecord): IsoDate | null | 
     case 'document_expiry':
       if (cred.expires_on) return cred.expires_on;
       if (v.fallback && cred.issued_on) return addPeriod(cred.issued_on, v.fallback);
+      {
+        const companyFallback = policy?.fallbacks[req.id];
+        if (companyFallback && cred.issued_on) return addPeriod(cred.issued_on, companyFallback);
+      }
       return 'no_end_date';
     case 'calendar_period':
       return cred.issued_on ? endOfCalendarPeriod(cred.issued_on, v.period) : 'no_end_date';
@@ -314,6 +331,17 @@ function validUntil(req: Requirement, cred: CredentialRecord): IsoDate | null | 
       // all_parts and hour_total are handled before this is called.
       return 'no_end_date';
   }
+}
+
+/** True when a credential's end date came from the company policy. */
+function usesCompanyFallback(req: Requirement, cred: CredentialRecord, policy?: CompanyPolicy): boolean {
+  return (
+    req.validity.kind === 'document_expiry' &&
+    !cred.expires_on &&
+    !req.validity.fallback &&
+    !!cred.issued_on &&
+    !!policy?.fallbacks[req.id]
+  );
 }
 
 /**

@@ -200,7 +200,10 @@ const freshForSchema = z.strictObject({
  *   one_time         never expires once done
  *   fixed_period     ends `period` after the issue date
  *   document_expiry  the card carries its own end date. If it has none, use
- *                    `fallback` (when given) after the issue date
+ *                    `fallback` (when given) after the issue date. A pack's
+ *                    fallback must come from a state or county rule; a
+ *                    company's own preference goes in its company policy
+ *                    (see companyPolicySchema at the end of this file)
  *   calendar_period  counts until the end of the calendar month, quarter or
  *                    year it was done in ("once each calendar quarter")
  *   all_parts        a bundle: met when every applicable part is met
@@ -215,9 +218,9 @@ const validitySchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('fixed_period'), period: periodSchema }),
   z.strictObject({
     kind: z.literal('document_expiry'),
+    // Only a period a state or county rule sets. Say which rule in the
+    // requirement's citation or notes.
     fallback: periodSchema.optional(),
-    // Is the fallback written in law, or only an operator's own policy?
-    fallback_basis: z.enum(['law', 'operator_policy']).optional(),
   }),
   z.strictObject({
     kind: z.literal('calendar_period'),
@@ -380,3 +383,32 @@ export const rulePackSchema = z.strictObject({
 
 /** A rule pack exactly as written in YAML, after the shape check. */
 export type RulePack = z.infer<typeof rulePackSchema>;
+
+// ---------------------------------------------------------------------------
+// Company policy: one company's own choices, kept OUT of the rule pack
+// ---------------------------------------------------------------------------
+
+/**
+ * A company policy holds a company's own preferences for one rule pack,
+ * for example "if a CPR card shows no end date, treat it as good for 2
+ * years". Why separate: renewal periods are normally set by the state or
+ * county, and those belong in the rule pack, shared by every customer. A
+ * company's own preference is not law, so it must never be mixed into the
+ * pack, where it would apply to everyone and look official.
+ *
+ * Order the engine uses for a card's end date:
+ *   1. the end date printed on the card
+ *   2. the rule pack's fallback (set by a state or county rule)
+ *   3. the company policy's fallback (with a warning saying so)
+ *   4. none: a person must decide ("needs_review")
+ *
+ * Stored per company in company_rule_packs.policy in the database.
+ */
+export const companyPolicySchema = z.strictObject({
+  // The rule pack this policy goes with.
+  pack_id: id,
+  // Requirement id -> how long a card with no end date counts for.
+  fallbacks: z.record(id, periodSchema).default({}),
+  notes: z.string().optional(),
+});
+export type CompanyPolicy = z.infer<typeof companyPolicySchema>;
