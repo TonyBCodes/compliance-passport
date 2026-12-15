@@ -1,6 +1,6 @@
 # Engine core, phase 1 (model v1 changes 1 to 4)
 
-Written Tuesday, Dec 15, 2026 (US Eastern). This note explains how the pieces
+Written Monday, Dec 14, 2026 (US Eastern). This note explains how the pieces
 fit together. Read it alongside the code; every file also starts with a
 comment saying what it is for.
 

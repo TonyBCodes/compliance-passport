@@ -1,6 +1,6 @@
 # Phase 2: uploads, date reading and reminders
 
-Written Tuesday, Dec 15, 2026 (US Eastern), updated the same day after the
+Written Monday, Dec 14, 2026 (US Eastern), updated the same day after the
 owner asked to keep originals for inspections and to let each person see
 their own documents. Read alongside the code; every file starts with a
 comment saying what it is for.
@@ -139,12 +139,23 @@ their access.
 | `DOCUMENT_MASTER_KEYS` | `1:<base64 of 32 random bytes>`; add `,2:<...>` to rotate. **Back it up somewhere safe: if it is lost, kept files cannot be opened** |
 | `DOCUMENT_LINK_SECRET` | At least 32 random characters, for signing view/print links |
 
+## The live database
+
+Applied Mon Dec 14, 2026, about 11:10 PM ET, with the owner's go-ahead, to a
+new Supabase project named **compliance-passport** (region us-east-2). All
+four migrations in `supabase/migrations/` are applied. A schema fingerprint
+(tables, columns, comments, policies, triggers, constraints, indexes and
+rights) matched the tested in-memory database exactly. Supabase's security
+checker has one expected warning: signed-in users can call
+`create_company`, which is how a new customer sets up their company.
+
 ## What is deliberately not here yet
 
 - The web app screens (upload button, review screen) and the Supabase
   versions of the storage and database ports. These come with the Next.js
   app. Nothing here touches a live Supabase or Vercel account.
-- The storage bucket itself (see the note at the end of the migration).
+- The storage bucket itself (see the note at the end of the migration), and
+  the app's Supabase keys in Vercel.
 - A deployed ClamAV server (plan: the official `clamav/clamav` container on
   a small host, reachable only privately).
 - The Vercel Cron entry that calls `runReminders` every 15 minutes.

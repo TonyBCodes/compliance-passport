@@ -1,0 +1,12 @@
+-- =============================================================================
+-- 20261217000100_refuse_change_search_path.sql
+-- Pins the search path of app.refuse_change(), like every other helper.
+--
+-- WHY
+--   Supabase's security checker flagged it (lint 0011, "function search path
+--   mutable") on the first live project, Mon Dec 14, 2026, ~11:10 PM ET.
+--   The function only raises an error, so there was no real risk, but a fixed
+--   search path stops anyone from making it call a look-alike function, and
+--   keeps the checker's list clean so real warnings stand out.
+-- =============================================================================
+alter function app.refuse_change() set search_path = '';
