@@ -6,7 +6,8 @@
 export * from './dates.js';
 export * from './types.js';
 export { rulePackSchema, companyPolicySchema, VERIFICATION_LEVELS } from './rule-pack/schema.js';
-export type { RulePack, Requirement, Condition, Source, Period, CompanyPolicy } from './rule-pack/schema.js';
+export type { RulePack, Requirement, Condition, Source, Period, CompanyPolicy, DocumentRetention } from './rule-pack/schema.js';
+export { documentRetentionFor, retainUntil, DEFAULT_RETENTION } from './rule-pack/retention.js';
 export {
   loadRulePack,
   loadRulePackFile,

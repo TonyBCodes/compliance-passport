@@ -133,6 +133,9 @@ function crossCheck(pack: RulePack): string[] {
       problems.push(`event "${eventId}" names unknown subject kind "${ev.subject_kind}"`);
     }
   }
+  for (const kind of Object.keys(pack.document_retention)) {
+    if (!kinds[kind]) problems.push(`document_retention names unknown subject kind "${kind}"`);
+  }
   for (const [linkId, link] of Object.entries(pack.link_types)) {
     if (!kinds[link.from]) problems.push(`link type "${linkId}" starts from unknown subject kind "${link.from}"`);
     if (!kinds[link.to]) problems.push(`link type "${linkId}" points to unknown subject kind "${link.to}"`);
@@ -155,6 +158,11 @@ function crossCheck(pack: RulePack): string[] {
     };
     if ('event' in r.due) checkEvent(r.due.event, 'due');
     if (r.fresh_for) checkEvent(r.fresh_for.event, 'fresh_for');
+    // Document retention counted from an event: same rule as above.
+    const retention = r.document_retention ?? pack.document_retention[r.subject_kind];
+    if (retention?.keep && typeof retention.counted_from === 'object') {
+      checkEvent(retention.counted_from.event, 'document_retention');
+    }
 
     // Conditions: every fact must point at something declared.
     if (r.applies_if) {
