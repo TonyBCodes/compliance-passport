@@ -1,0 +1,195 @@
+# =============================================================================
+# Compliance Passport rule pack: Philadelphia, PA mobile food vending (food truck)
+# Version 0.1.0-draft, Tuesday, Dec 15, 2026 (US Eastern)
+#
+# WHAT THIS FILE IS FOR
+#   A small second pack, in a very different industry from Michigan AFC, to
+#   prove the same engine runs both with no code changes. It uses features
+#   the AFC pack does not: a business plus its vehicles as subjects, a
+#   freshness window (a report must be dated within 30 days of the
+#   application), and a license that depends on other credentials.
+#
+# WHERE THE RULES CAME FROM
+#   The Engine Stress Test, case 1 (rules read from official City of
+#   Philadelphia pages as of Dec 2, 2026):
+#   https://claude.ai/artifact/Fhf3auQK8wX2r5nRGxNePY
+#   Nothing here has been re-checked since. It is NOT ready for customers.
+#   Every gap must be answered first.
+# =============================================================================
+
+format_version: 1
+
+pack:
+  id: us-pa-phl-food-truck
+  name: Philadelphia mobile food vending
+  version: 0.1.0-draft
+  status: draft
+  jurisdiction:
+    country: US
+    region: PA
+    locality: Philadelphia
+  time_zone: America/New_York
+  regulator: >-
+    City of Philadelphia: Department of Public Health (Office of Food
+    Protection) and Department of Licenses and Inspections (L&I)
+  last_reviewed: 2026-12-02
+  notes: >-
+    Pennsylvania state layers (and Texas, the other half of stress-test case
+    1) are not in this pack yet.
+
+subject_kinds:
+  business:
+    description: The company that owns and runs one or more food trucks.
+    attributes:
+      trade_name:
+        type: text
+        description: >-
+          The trade name. The License Eligibility Report and the Commercial
+          Activity License must show exactly the same names.
+  vehicle:
+    description: One food truck or cart.
+    attributes:
+      vending_district:
+        type: choice
+        description: The special vending district the truck is licensed for, if any.
+        values: [center_city, university_city, other_district]
+
+link_types:
+  owned_by:
+    from: vehicle
+    to: business
+    description: The business that owns the vehicle.
+
+events:
+  license_application:
+    subject_kind: business
+    description: Date the business applies for (or renews) its food license.
+  start_operating:
+    subject_kind: business
+    description: First day the business sells food.
+  equipment_install:
+    subject_kind: vehicle
+    description: Date equipment is installed in, or changed on, the vehicle.
+
+sources:
+  - id: uploaded_document
+    description: A license, report or letter the business uploads.
+    held_by: subject
+    public: false
+    max_verification_level: 3
+  - id: city_license_lookup
+    description: >-
+      The City's public license search. Which credentials it shows has not
+      been checked yet.
+    held_by: registry
+    public: true
+    max_verification_level: 4
+
+# Food trucks have no owner-settled tiers yet; these copy the AFC owner's.
+reminders:
+  days_before: [30, 14, 7, 1, 0]
+  send_time_local: "09:30"
+
+requirements:
+
+  # --- Business: the three things the food license needs first --------------
+
+  - id: phl.business.commercial_activity_license
+    name: Commercial Activity License
+    subject_kind: business
+    due: { event: license_application }
+    validity: { kind: unknown }
+    evidence: { description: Commercial Activity License, sources: [uploaded_document, city_license_lookup] }
+    citation: City of Philadelphia (stress test case 1)
+    gaps:
+      - Term and renewal not researched.
+
+  - id: phl.business.birt_tax_account
+    name: Business Income and Receipts Tax (BIRT) account
+    subject_kind: business
+    due: { event: license_application }
+    validity: { kind: unknown }
+    evidence:
+      description: Tax account confirmation (never store bank details)
+      sources: [uploaded_document]
+    citation: City of Philadelphia (stress test case 1)
+    gaps:
+      - >-
+        Renewal also needs "current City taxes". Showing taxes are current is
+        a separate check, not modeled yet.
+
+  - id: phl.business.license_eligibility_report
+    name: License Eligibility Report (LER)
+    subject_kind: business
+    due: { event: license_application }
+    # Stress-test break B2: valid only if dated no more than 30 days before
+    # the license application.
+    fresh_for: { event: license_application, within: { days: 30 } }
+    validity: { kind: one_time }
+    evidence: { description: License Eligibility Report, sources: [uploaded_document] }
+    citation: Philadelphia Department of Public Health (stress test case 1)
+    gaps:
+      - >-
+        Business and trade names must match the Commercial Activity License
+        exactly. That is a document check, not a date rule, and is not
+        modeled yet.
+      - A new LER is needed for each annual renewal; record each renewal as a new license_application event.
+
+  # A bundle of the three, so the owner sees one line: "ready to apply?"
+  - id: phl.business.license_prerequisites
+    name: Ready to apply for the food license
+    subject_kind: business
+    due: { event: license_application }
+    validity:
+      kind: all_parts
+      parts:
+        - phl.business.commercial_activity_license
+        - phl.business.birt_tax_account
+        - phl.business.license_eligibility_report
+    evidence: { description: All three parts on file, sources: [uploaded_document] }
+    citation: City of Philadelphia (stress test case 1)
+
+  - id: phl.business.retail_food_license
+    name: Retail Food, Non-Permanent Location license
+    subject_kind: business
+    due: { event: start_operating }
+    # Stress-test break B1: the license needs the prerequisites first.
+    depends_on: [phl.business.license_prerequisites]
+    validity: { kind: document_expiry, fallback: { years: 1 }, fallback_basis: law }
+    evidence: { description: L&I food license, sources: [uploaded_document, city_license_lookup] }
+    citation: Philadelphia L&I (stress test case 1)
+    notes: >-
+      $179 a year as of Dec 2, 2026. Late fee of 1.5% of the fee per month,
+      starting 60 days after the due date. Fees are not modeled yet.
+    gaps:
+      - Confirm the annual term and whether the license is per business or per vehicle.
+
+  # --- Vehicle ---------------------------------------------------------------
+
+  - id: phl.vehicle.plan_review
+    name: Plan review for a mobile unit
+    subject_kind: vehicle
+    due: { event: equipment_install }
+    validity: { kind: one_time }
+    evidence: { description: Plan review approval, sources: [uploaded_document] }
+    citation: Philadelphia Department of Public Health, Office of Food Protection (stress test case 1)
+    notes: An inspection follows the plan review.
+    gaps:
+      - A change to an approved unit needs a new review; record it as a new equipment_install event.
+
+  - id: phl.vehicle.special_vending_district_license
+    name: Special vending district license
+    subject_kind: vehicle
+    # Only trucks that sell in a special vending district need this.
+    applies_if: { fact: subject.vending_district, exists: true }
+    due: { immediately: true }
+    validity: { kind: unknown }
+    evidence:
+      description: District license; an award letter naming the location is needed to apply
+      sources: [uploaded_document, city_license_lookup]
+    citation: Philadelphia L&I Vending Unit (stress test case 1)
+    notes: >-
+      Limited number, waitlists, Center City by lottery, not transferable.
+      University City trucks paid $3,483 per vehicle as of Dec 2, 2026.
+    gaps:
+      - Term not researched. Waitlist and lottery status need model v1 change 8 (places).

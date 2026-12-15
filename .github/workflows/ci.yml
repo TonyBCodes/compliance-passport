@@ -1,0 +1,26 @@
+# ci.yml — runs on every push and pull request. It checks every rule pack,
+# type-checks the code, and runs all tests (including the row-level
+# security tests, on an in-memory Postgres). A red X here means "do not
+# merge" (house rule 4). It needs no secrets and touches no live accounts.
+name: CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Check rule packs against the schema
+        run: npm run check-packs
+      - name: Type-check
+        run: npm run typecheck
+      - name: Run tests
+        run: npm test
