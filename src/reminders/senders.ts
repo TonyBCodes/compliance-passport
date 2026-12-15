@@ -18,7 +18,7 @@
  *   TWILIO_AUTH_TOKEN), never from code, and are never logged. Error
  *   messages include the HTTP status only, never the message or address.
  *
- * API REFERENCES (checked Dec 15, 2026 ET)
+ * API REFERENCES (checked Dec 14, 2026 ET)
  *   Resend:  POST https://api.resend.com/emails, Bearer key, JSON body,
  *            optional Idempotency-Key header (a retry with the same key is
  *            not sent twice).

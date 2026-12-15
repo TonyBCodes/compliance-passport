@@ -1,6 +1,6 @@
 # =============================================================================
 # Compliance Passport rule pack: Michigan Adult Foster Care (AFC), staff + home
-# Version 0.3.0-draft, Tuesday, Dec 15, 2026 (US Eastern)
+# Version 0.3.0-draft, Monday, Dec 14, 2026 (US Eastern)
 #
 # WHAT CHANGED FROM v0.2
 #   No rule changed. v0.2 (the file next to this one) was written for people
@@ -10,7 +10,7 @@
 #   the event the engine measures from. Every open question ("gap") from v0.2
 #   is kept on its requirement. v0.2 stays as the research record.
 #
-#   Added Dec 15, 2026 (phase 2, still no requirement changed): the event
+#   Added Dec 14, 2026 (phase 2, still no requirement changed): the event
 #   employment_end and document_retention (how long uploaded originals are
 #   kept for inspections, from R 400.639(2) and R 400.619(7)-(8) of the
 #   2025 AFC ruleset; driver's license images and background-check reports
