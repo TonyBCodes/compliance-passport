@@ -2,7 +2,7 @@
  * brand.ts — every name, word and price shown on the landing page lives here.
  *
  * Why this file exists:
- *   - The product name is Kredle (chosen by the owner on Dec 14, 2026 ET;
+ *   - The product name is Docredi (chosen by the owner on Dec 15, 2026 ET;
  *     "Compliance Passport" was only a working name). Changing `name` below
  *     renames the whole site.
  *   - The plan is one brand per industry. Each industry gets its own `Brand`
@@ -82,7 +82,7 @@ export type Brand = {
  * Pricing for AFC is NOT decided yet, so the cards say so honestly.
  */
 const afc: Brand = {
-  name: 'Kredle', // The product name. Change it here to rename the site.
+  name: 'Docredi', // The product name. Change it here to rename the site.
   tagline: 'Staff and home compliance for adult foster care',
   eyebrow: 'Built for Michigan adult foster care',
   headline: 'Never be caught off guard by an *expired credential* again.',
@@ -208,7 +208,7 @@ const afc: Brand = {
 const foodtruck: Brand = {
   // The food truck brand uses the same name for now. The plan is one brand
   // per industry, so this may get its own name before that market opens.
-  name: 'Kredle',
+  name: 'Docredi',
   tagline: 'Permits and licenses for food trucks, handled',
   eyebrow: 'Built for Philadelphia food trucks',
   headline: 'Keep every permit current and *roll up to any event* ready.',
