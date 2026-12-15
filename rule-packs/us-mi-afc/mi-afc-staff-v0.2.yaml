@@ -1,0 +1,454 @@
+# =============================================================================
+# Compliance Passport rule pack: Michigan Adult Foster Care (AFC), staff + home
+# Version 0.2 DRAFT, Monday, Dec 14, 2026 (US Eastern)
+#   v0.2 adds what the owner already worked out in the AFC Systems project
+#   (Nov 2025 to Apr 2026): county-issued versions of certifications,
+#   company-wide requirements, employee-owned credentials, and the alert
+#   tiers the owner actually built (30 / 15 / 7 days / expired).
+#
+# WHAT THIS FILE IS
+#   A rule pack is the data the engine reads to know, for one industry in one
+#   place, which credentials each "subject" must hold, when they are due, and
+#   how often they renew. The engine code should never hard-code these rules;
+#   it should read them from a file like this one. That is what lets the same
+#   engine run Michigan AFC today and Philadelphia food trucks next.
+#
+# WHERE THE RULES CAME FROM
+#   1. The owner's CSV "Michigan AFC Worker Certification Requirements by
+#      County" (18 requirements x 83 counties). Every county says "Same as
+#      state" for the CONTENT of each requirement.
+#   1b. The owner's own experience, from the AFC Systems chat "Credentialing
+#      system redesign" (Apr 2026): Michigan's health networks are county
+#      based, and a county can require its OWN version of a certification.
+#      Example the owner gave: a worker with a Wayne County certification had
+#      to get Oakland County's version to work at an Oakland County home,
+#      even though the training content was the same. The owner believes the
+#      expiration is the same regardless of county. See county_issued below.
+#   2. A read of the LARA AFC single ruleset (filed Nov 3, 2025):
+#      https://www.michigan.gov/lara/-/media/Project/Websites/lara/bchs/afc/AFC-single-ruleset-final.pdf
+#      That read added the staff-record and health items marked
+#      source_origin: ruleset_check below. The last ~10% of the PDF (rules
+#      after R 400.725) was not read.
+#
+# HOW TO READ A REQUIREMENT
+#   id            Stable key. Never reuse or rename once customers depend on it.
+#   applies_to    Which role(s) in "roles" below must hold it.
+#   due           When the first one is required (the trigger).
+#   renewal       How it repeats. "none" = one-time. "document_expiry" = the
+#                 card or certificate carries its own end date, and the engine
+#                 reads it from the upload.
+#   evidence      What proof the operator keeps on file.
+#   rule          The Michigan administrative rule it comes from.
+#   gap           Present only when something is missing or unverified.
+#                 Every gap must be closed before this pack is marked "Verified".
+#
+# STATUS OF THIS DRAFT
+#   Nothing here is legal advice. Every item needs a check against the current
+#   rule text, and every "gap" needs an answer, before customers rely on it.
+# =============================================================================
+
+pack:
+  id: us-mi-afc
+  name: Michigan Adult Foster Care
+  version: 0.2-draft
+  jurisdiction:
+    country: US
+    state: MI
+    # Requirement CONTENT: same in all 83 counties (owner's CSV).
+    # Who ISSUES it: can be per county. A requirement marked
+    # county_issued: true must be held once per county where the person
+    # works, i.e. one record per (person, credential, county). This is the
+    # "jurisdiction-specific" scope in the AFC Systems schema.
+  regulator: Michigan LARA, Bureau of Community and Health Systems (BCHS)
+  county_bodies: county-based health networks (community mental health)
+  ruleset_reference: "AFC single ruleset, filed 2025-11-03"
+  last_reviewed: 2026-12-14
+
+# -----------------------------------------------------------------------------
+# REQUIREMENT SOURCES (from the AFC Systems design, Apr 2026)
+#   jurisdiction  "To work at any Wayne County AFC home, you need X."
+#                 Applies by WHERE the person works. (Everything in this file.)
+#   company       "To work for this company, you need Y."
+#                 Applies by WHO the person works for. Each operator adds its
+#                 own in the app. The owner confirmed these exist for every
+#                 employee regardless of home. Examples raised in that chat
+#                 (not confirmed): background check, company orientation,
+#                 internal policy acknowledgment.
+#
+# OWNERSHIP (also from AFC Systems)
+#   Credentials belong to the employee, not the company. A new employer gets
+#   access when the employee approves a request. The old employer keeps a
+#   read-only view frozen at the transfer date, for audits.
+# -----------------------------------------------------------------------------
+requirement_sources: [jurisdiction, company]
+
+# -----------------------------------------------------------------------------
+# SUBJECTS: the kinds of things that hold credentials in this industry.
+# AFC is the first pack that needs two subject types: people and homes.
+# Food trucks will add "business" and "vehicle" later, using the same idea.
+# -----------------------------------------------------------------------------
+subjects:
+  - person   # a worker, licensee or administrator
+  - home     # one licensed AFC home (a "location" in the AFC Systems schema)
+
+# -----------------------------------------------------------------------------
+# ROLES: flags on a person. One person can hold several roles at once
+# (for example an owner who is the licensee AND gives direct care).
+# -----------------------------------------------------------------------------
+roles:
+  all_staff:
+    description: Anyone employed at the home.
+  direct_care_staff:
+    description: Staff who give personal care, supervision or protection.
+    # Maps to is_client_handling = true in the AFC Systems schema.
+  specially_certified_staff:
+    description: Staff in a home specially certified to serve residents with
+      developmental disabilities or mental illness.
+    depends_on_home_flag: specially_certified   # set on the home, not the person
+  medication_staff:
+    description: Staff (licensee, administrator or direct care) who supervise
+      residents taking medication.
+  licensee_or_administrator:
+    description: The license holder or the home's administrator.
+
+# -----------------------------------------------------------------------------
+# REQUIREMENTS FOR PEOPLE
+# -----------------------------------------------------------------------------
+requirements:
+
+  # OPEN QUESTION FOR THE OWNER (county versions):
+  #   Which of the requirements below does a county issue its own version of?
+  #   Until answered, every requirement has county_issued: unknown (not
+  #   written on each item, to keep the file short). The engine treats
+  #   unknown as state-wide, so a worker moving counties is NOT flagged yet.
+  #   Owner (Dec 14, 2026): different counties use different test systems,
+  #   so the certificate names the county. Which ones is a later check.
+
+  # --- Group A: core direct care training, R 400.629(5) ----------------------
+  # The rule says staff must be "trained and competent" BEFORE working
+  # independently, and R 400.629(7) says records must show training is
+  # "completed and current". The rule gives no refresh interval for A1-A9.
+  # Owner (Dec 14, 2026): "if it's one time, it's just one time." So these
+  # stay one-time. An operator can still add its own refresh policy.
+
+  - id: mi-afc.dcs.reporting
+    name: Reporting requirements
+    applies_to: [direct_care_staff]
+    due: before_working_independently
+    renewal: none
+    evidence: training record in staff file
+    rule: R 400.629(5)(a)
+    source_origin: csv
+
+  - id: mi-afc.dcs.first_aid
+    name: First aid
+    applies_to: [direct_care_staff]
+    due: before_working_independently
+    renewal: document_expiry      # card carries its own end date
+    evidence: first aid card or certificate
+    rule: R 400.629(5)(b); standards in R 400.629(6)
+    source_origin: csv
+    gap: >-
+      Rule requires "nationally recognized standards" and a "current" record
+      but sets no interval. Most cards expire after about 2 years (issuer-set,
+      not checked). Engine should read the date from the card and fall back to
+      an operator-set interval when the card has none.
+
+  - id: mi-afc.dcs.cpr
+    name: CPR, including a hands-on demonstration
+    applies_to: [direct_care_staff]
+    due: before_working_independently
+    renewal: document_expiry
+    evidence: CPR card showing an in-person skills check
+    rule: R 400.629(5)(c); standards in R 400.629(6)
+    source_origin: csv
+    verification_hint: >-
+      Check the issuer against LARA's list of accepted CPR providers, and that
+      an online course had an in-person skills test. (Noted in the AFC Systems
+      chat of Nov 11, 2025; confirm the list is still current.) A match is the
+      "Confirmed with the source" tier.
+    gap: Same as first aid. No interval in the rule; read from the card.
+
+  - id: mi-afc.dcs.personal_care
+    name: Personal care, supervision, and protection
+    applies_to: [direct_care_staff]
+    due: before_working_independently
+    renewal: none
+    evidence: training record in staff file
+    rule: R 400.629(5)(d)
+    source_origin: csv
+
+  - id: mi-afc.dcs.resident_rights
+    name: Resident rights
+    applies_to: [direct_care_staff]
+    due: before_working_independently
+    renewal: none
+    evidence: training record in staff file
+    rule: R 400.629(5)(e)
+    source_origin: csv
+
+  - id: mi-afc.dcs.safety_fire
+    name: Safety and fire prevention
+    applies_to: [direct_care_staff]
+    due: before_working_independently
+    renewal: none
+    evidence: training record in staff file
+    rule: R 400.629(5)(f)
+    source_origin: csv
+
+  - id: mi-afc.dcs.communicable_disease
+    name: Prevention and containment of communicable diseases
+    applies_to: [direct_care_staff]
+    due: before_working_independently
+    renewal: none
+    evidence: training record in staff file
+    rule: R 400.629(5)(g)
+    source_origin: csv
+
+  - id: mi-afc.dcs.food_safety
+    name: Food safety (storage, preparation, distribution, serving)
+    applies_to: [direct_care_staff]
+    due: before_working_independently
+    renewal: none
+    evidence: training record in staff file
+    rule: R 400.629(5)(h)
+    source_origin: csv
+
+  - id: mi-afc.dcs.nutrition
+    name: Nutrition and special diets
+    applies_to: [direct_care_staff]
+    due: before_working_independently
+    renewal: none
+    evidence: training record in staff file
+    rule: R 400.629(5)(i)
+    source_origin: csv
+
+  # --- Group B: specially certified homes, R 400.707(1) ----------------------
+  # Applies only when the HOME is specially certified. The engine checks the
+  # home flag first, then requires these of staff assigned to that home.
+
+  - id: mi-afc.scs.intro_role
+    name: Introduction to community residential services and the direct care role
+    applies_to: [specially_certified_staff]
+    due: before_working_independently
+    renewal: none
+    evidence: training record in staff file
+    rule: R 400.707(1)(a)
+    source_origin: csv
+
+  - id: mi-afc.scs.plans_of_service
+    name: Understanding and carrying out individual plans of service
+    applies_to: [specially_certified_staff]
+    due: before_working_independently
+    renewal: none
+    evidence: training record in staff file
+    rule: R 400.707(1)(b)
+    source_origin: csv
+
+  - id: mi-afc.scs.special_needs
+    name: Special needs of residents with DD or MI, specific to the home
+    applies_to: [specially_certified_staff]
+    due: before_working_independently
+    renewal: none
+    evidence: training record in staff file
+    rule: R 400.707(1)(c)
+    source_origin: csv
+    gap: >-
+      "Specific to the facility" means a worker who moves to another home may
+      need this again. Engine must scope it to the home, not the person.
+
+  - id: mi-afc.scs.mh_code_rights
+    name: Rights under the Mental Health Code, including resident orientation
+    applies_to: [specially_certified_staff]
+    due: before_working_independently
+    renewal: none
+    evidence: training record in staff file
+    rule: R 400.707(1)(d)
+    source_origin: csv
+
+  - id: mi-afc.scs.non_aversive
+    name: Non-aversive techniques for challenging behavior
+    applies_to: [specially_certified_staff]
+    due: before_working_independently
+    renewal: none
+    evidence: training record in staff file
+    rule: R 400.707(1)(e)
+    source_origin: csv
+
+  # --- Group C: medication ---------------------------------------------------
+
+  - id: mi-afc.med.administration
+    name: Medication administration training
+    applies_to: [medication_staff]
+    due: before_supervising_medication
+    renewal: none
+    evidence: training record plus LARA medication skills checklist
+    rule: R 400.675(4)(a)
+    source_origin: csv
+    gap: >-
+      Rule sets no renewal. Some training vendors issue certificates with an
+      end date; if so, read it from the upload. Ask the owner what their homes do.
+
+  # --- Group D: all staff ----------------------------------------------------
+
+  - id: mi-afc.all.emergency_instruction
+    name: Emergency plan duties, fire alarm, and fire equipment instruction
+    applies_to: [all_staff]
+    due: at_hire
+    renewal: quarterly_calendar   # once in each calendar quarter
+    record_retention: 2 years
+    evidence: dated sign-in or instruction record
+    rule: R 400.619(7)
+    source_origin: csv
+
+  # --- Group E: licensee and administrator, R 400.627 ------------------------
+
+  - id: mi-afc.admin.annual_training
+    name: Annual training, 16 hours or 6 college credit hours
+    applies_to: [licensee_or_administrator]
+    due: annually
+    renewal: annual_hours        # a running total of hours, not a single card
+    target: { hours: 16, or_college_credits: 6, combination_allowed: true }
+    evidence: certificates or transcripts adding up to the target
+    rule: R 400.627(1)
+    source_origin: csv
+    year_basis: calendar_year   # Jan 1 to Dec 31. Owner's assumption, Dec 14, 2026.
+    gap: >-
+      Year basis is the owner's working assumption, not confirmed against
+      the rule. Training must be "department-accepted"; what counts needs
+      checking.
+
+  - id: mi-afc.admin.new_provider
+    name: AFC New Provider Training
+    applies_to: [licensee_or_administrator]
+    due: within_6_months_of_license_or_hire
+    renewal: none
+    exempt_if: documented prior completion
+    evidence: completion certificate
+    rule: R 400.627(2)
+    source_origin: csv
+
+  # --- Group F: staff record items NOT in the CSV (added from the ruleset) ---
+  # These are not trainings, but inspectors check them, so the audit packet
+  # needs them.
+
+  - id: mi-afc.all.health_statement
+    name: Physician statement of physical health
+    applies_to: [all_staff]
+    due: within_30_days_of_start
+    renewal: none
+    evidence: signed statement from a physician or designee
+    rule: R 400.631(2)
+    source_origin: ruleset_check
+
+  - id: mi-afc.all.annual_health_review
+    name: Annual health status review
+    applies_to: [all_staff]
+    due: annually
+    renewal: annual
+    record_retention: 2 years
+    rule: R 400.631(4)
+    source_origin: ruleset_check
+    gap: Confirm who performs it and what form it takes.
+
+  - id: mi-afc.all.communicable_disease_screen
+    name: Baseline communicable disease screening at hire
+    applies_to: [all_staff]
+    due: at_hire
+    renewal: none
+    rule: R 400.631(5)
+    source_origin: ruleset_check
+    gap: >-
+      The rule text read does not name a test (for example TB). Ask what the
+      owner's homes use.
+
+  - id: mi-afc.all.staff_record
+    name: Staff record contents
+    applies_to: [all_staff]
+    due: at_hire
+    renewal: none
+    record_retention: 2 years after the person leaves
+    includes:
+      - verification of age (18+, limited exceptions for ages 16-17)
+      - at least 2 reference checks, or record that they were attempted
+      - copy of professional license, if any
+      - copy of driver's license, if the person drives residents
+      - receipt of personnel policies and job description
+    rule: R 400.639; age in R 400.629(1)-(2)
+    source_origin: ruleset_check
+    gap: >-
+      A driver's license has its own expiry date. It should probably be its
+      own requirement with renewal: document_expiry. Owner to confirm.
+
+  - id: mi-afc.all.background_check
+    name: Criminal background check (fingerprints)
+    applies_to: [all_staff]
+    due: before_hire   # assumed
+    renewal: unknown
+    rule: "Not found in the ruleset text read. Likely in the AFC Licensing Act, section 34b."
+    source_origin: owner_knowledge_needed
+    gap: >-
+      The ruleset read only mentions a background check for 16-17 year old
+      staff. Adult staff checks likely come from the Act, not these rules.
+      Must be confirmed before launch.
+
+# -----------------------------------------------------------------------------
+# REQUIREMENTS FOR HOMES (subject: home)
+# -----------------------------------------------------------------------------
+home_requirements:
+
+  - id: mi-afc.home.license
+    name: AFC home license
+    due: before_operating
+    renewal: annual            # owner, Dec 14, 2026; card date wins if it differs
+    evidence: license certificate
+    source_origin: afc_systems_design   # Loc_AFC_License field
+    gap: License types (family, small group, large group) not yet researched.
+
+  - id: mi-afc.home.drills
+    name: Emergency and fire plan drills, each shift
+    due: each_calendar_quarter
+    renewal: quarterly_calendar_per_shift
+    shifts: ["7 a.m.-3 p.m.", "3 p.m.-11 p.m.", "11 p.m.-7 a.m."]
+    record_retention: 2 years
+    rule: R 400.619(8)
+    source_origin: ruleset_check
+
+# -----------------------------------------------------------------------------
+# DEFAULT REMINDER TIERS
+# These are the tiers the owner actually built in Make.com (Nov 18, 2025):
+# 30 days (daily email, 9:30 AM), 15 days, 7 days, and expired. Each tier
+# only catches items not caught by a closer tier (for example 15-day =
+# 8 to 15 days out). Earlier 90 and 60 day tiers were suggested but not built.
+# Operators can change these per requirement.
+# -----------------------------------------------------------------------------
+reminder_tiers_days_before_due: [30, 14, 7, 1, 0]   # 0 = expired. Owner confirmed Dec 14, 2026.
+reminder_send_time_local: "09:30"
+
+# -----------------------------------------------------------------------------
+# OWNER POLICY DEFAULTS (Arvon Resources data from the old AFC Systems build)
+# These are the renewal periods the owner's own company used. They are
+# POLICY, not law: the engine uses them only when (1) the uploaded document
+# shows no end date and (2) the rule itself sets no interval. Each operator
+# can change them. A legal interval, when one is found, always wins.
+# -----------------------------------------------------------------------------
+owner_policy_defaults:
+  renewal_days:
+    tb_test: 365                       # matches gap in mi-afc.all.communicable_disease_screen
+    workforce_background_check: 730    # Michigan Workforce Background Check (LARA); law vs policy unconfirmed
+    cpr: 730                           # fallback only; card date wins
+    first_aid: 730                     # fallback only; card date wins
+    medication_administration: 365
+    physical_exam: 365                 # lines up with R 400.631(4) annual health review
+    drivers_license: document_expiry   # owner data had 7 years; MI is usually 4; use the card date
+  optional_credentials:                # operators turn these on if they want them
+    cna_lpn_rn_license: 730
+    food_handler: 365
+    covid_vaccination: 730
+    flu_vaccination: 365
+  design_notes:
+    - "Scopes in the old data are universal and jurisdiction. Add a per-home scope, needed for mi-afc.scs.special_needs."
+    - "Employment statuses are active, terminated, transferred, on leave and suspended."
+    - "Credential records are versioned (replaces / replaced by), so a renewal never overwrites history."
+    - "Upload review status is pending, verified or rejected."
+    - "Reminder tiers settled by the owner on Dec 14, 2026: 30, 14, 7 and 1 day before, plus expired."
