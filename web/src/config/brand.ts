@@ -75,6 +75,36 @@ export type Brand = {
   faqs: { q: string; a: string }[];
   /** Other industries, shown as "coming next". */
   comingNext: string[];
+  /** Settings for the signed-in dashboard (/app). See AppSettings below. */
+  app: AppSettings;
+};
+
+/**
+ * One section of the dashboard's menu, e.g. "Homes" or "Staff". Each
+ * section lists one subject kind from the rule pack (house rule 3: the
+ * rule pack says what kinds exist; this only says what to call them).
+ */
+export type AppSection = {
+  /** The subject kind from the rule pack, e.g. "home" or "person". */
+  kind: string;
+  /** The address part, e.g. "homes" gives /app/homes. */
+  path: string;
+  /** Menu label, plural, e.g. "Homes". */
+  label: string;
+  /** One of them, e.g. "Home" or "Staff member". */
+  singular: string;
+  /** Hint shown in the "name" box when adding one. */
+  namePlaceholder: string;
+};
+
+/** Dashboard settings for one brand. */
+export type AppSettings = {
+  /** The rule pack a new company turns on, e.g. us-mi-afc. */
+  rulePackId: string;
+  /** Menu sections, in order. The first one is the "places" list. */
+  sections: AppSection[];
+  /** The subject kind whose records people can be invited to (the workers). */
+  inviteKind: string;
 };
 
 /**
@@ -199,6 +229,14 @@ const afc: Brand = {
     },
   ],
   comingNext: ['Philadelphia food trucks', 'More states for adult foster care'],
+  app: {
+    rulePackId: 'us-mi-afc',
+    sections: [
+      { kind: 'home', path: 'homes', label: 'Homes', singular: 'Home', namePlaceholder: 'e.g. Maple Street home' },
+      { kind: 'person', path: 'staff', label: 'Staff', singular: 'Staff member', namePlaceholder: 'e.g. Jane D.' },
+    ],
+    inviteKind: 'person',
+  },
 };
 
 /**
@@ -249,6 +287,14 @@ const foodtruck: Brand = {
   pricingNote: 'Festivals from $99 per event.',
   faqs: afc.faqs.slice(0, 1).concat(afc.faqs.slice(2)),
   comingNext: ['Los Angeles County', 'More cities'],
+  app: {
+    rulePackId: 'us-pa-food-truck',
+    sections: [
+      { kind: 'business', path: 'businesses', label: 'Businesses', singular: 'Business', namePlaceholder: 'e.g. Sunny Tacos LLC' },
+      { kind: 'vehicle', path: 'trucks', label: 'Trucks', singular: 'Truck', namePlaceholder: 'e.g. Truck 1' },
+    ],
+    inviteKind: 'business',
+  },
 };
 
 /** All brands, keyed by the value of NEXT_PUBLIC_BRAND. */

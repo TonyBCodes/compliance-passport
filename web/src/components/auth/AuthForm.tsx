@@ -20,6 +20,8 @@ type Props = {
   next?: string;
   /** An error to show before anything is submitted (e.g. a bad email link). */
   initialError?: string;
+  /** True when a worker arrived from an invite link: no company field. */
+  invited?: boolean;
 };
 
 /** Shared input styling, so every field looks the same. */
@@ -31,7 +33,7 @@ const INPUT =
  * useActionState keeps the last result from the server (error or message)
  * and tells us when a submission is still running (`pending`).
  */
-export function AuthForm({ action, mode, next, initialError }: Props) {
+export function AuthForm({ action, mode, next, initialError, invited = false }: Props) {
   const [state, formAction, pending] = useActionState(action, { error: initialError });
   const isSignup = mode === 'signup';
 
@@ -47,7 +49,7 @@ export function AuthForm({ action, mode, next, initialError }: Props) {
 
   return (
     <form action={formAction} className="space-y-5">
-      {isSignup && (
+      {isSignup && !invited && (
         <label className="block text-sm font-medium">
           Company or home name
           <input name="company" type="text" autoComplete="organization" placeholder="Maple Street Homes LLC" className={INPUT} />

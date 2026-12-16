@@ -288,7 +288,9 @@ describe('people can see their own records, and only their own', () => {
     await asUser(WORKER_A);
     expect(await rows(`select id from documents where id = $1`, [otherDoc])).toEqual([]);
     expect(await rows(`select id from subjects where id = $1`, [otherSubject])).toEqual([]);
-    expect(await rows(`select id from companies`)).toEqual([]);
+    // Since 20261218000000 a worker may read their own company's name (for
+    // the page header), and nothing else about it.
+    expect((await rows<{ id: string }>(`select id from companies`)).map((r) => r.id)).toEqual([companyA]);
     expect(await rows(`select id from notification_contacts`)).toEqual([]);
     expect(await rows(`select id from audit_log`)).toEqual([]);
   });

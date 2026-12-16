@@ -1,7 +1,10 @@
 {
   // TypeScript settings for the website (the "web" folder).
   // "strict" turns on every safety check. The "@/..." path lets files import
-  // from src/ without long "../../.." chains.
+  // from src/ without long "../../.." chains. "@engine/..." and
+  // "@engine-src/..." reach the rules engine one folder up (../src); the
+  // package paths (zod, yaml, the Anthropic SDK) tell TypeScript to find the
+  // engine's packages in web/node_modules, where the website installs them.
   "compilerOptions": {
     "target": "ES2022",
     "lib": [
@@ -29,6 +32,24 @@
     "paths": {
       "@/*": [
         "./src/*"
+      ],
+      "@engine/*": [
+        "../src/engine/*"
+      ],
+      "@engine-src/*": [
+        "../src/*"
+      ],
+      "zod": [
+        "./node_modules/zod"
+      ],
+      "yaml": [
+        "./node_modules/yaml"
+      ],
+      "@anthropic-ai/sdk": [
+        "./node_modules/@anthropic-ai/sdk"
+      ],
+      "@anthropic-ai/sdk/*": [
+        "./node_modules/@anthropic-ai/sdk/*"
       ]
     }
   },

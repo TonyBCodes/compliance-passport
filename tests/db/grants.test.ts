@@ -28,6 +28,7 @@ const EXPECTED_AUTHENTICATED: Record<string, string> = {
   notification_contacts: 'DELETE,INSERT,SELECT,UPDATE',
   reminder_deliveries: 'SELECT',
   rule_pack_versions: 'SELECT',
+  subject_invites: 'DELETE,INSERT,SELECT',
   subject_events: 'DELETE,INSERT,SELECT,UPDATE',
   subject_links: 'DELETE,INSERT,SELECT,UPDATE',
   subjects: 'DELETE,INSERT,SELECT,UPDATE',

@@ -1,0 +1,587 @@
+/**
+ * actions.ts — the dashboard's "do something" steps, run on the server:
+ * set up a company, add homes and staff, record dates and trainings,
+ * invite a worker, upload a document, approve or reject an upload.
+ *
+ * SAFETY RULES EVERY ACTION FOLLOWS
+ *   - Reads and writes go through the signed-in person's own Supabase
+ *     connection, so row-level security decides what they may touch. The
+ *     checks here are for friendly messages, not the real protection.
+ *   - The server key is used only for what the database reserves for the
+ *     server (storing files, creating document rows, logging), and only
+ *     after the person's own access has been checked.
+ *   - Kinds, attributes, events, link types, credential types and sources
+ *     are all checked against the company's rule pack (house rule 3).
+ *   - Nothing typed is trusted as a rule; uploaded files are hostile
+ *     (house rule 7) and go through the full phase 2 pipeline.
+ *
+ * Each form action takes (previous state, form data) and returns an
+ * ActionState: { error } or { message } (or { link } for invites).
+ */
+'use server';
+
+import { createHash, randomBytes } from 'node:crypto';
+import { revalidatePath } from 'next/cache';
+import { cookies, headers } from 'next/headers';
+import { redirect } from 'next/navigation';
+import { approveUpload, checkReviewedValues, rejectUpload, ReviewError } from '@engine-src/documents/review';
+import { processUpload } from '@engine-src/documents/pipeline';
+import { candidatesFor } from '@engine-src/extraction/candidates';
+import type { LoadedPack } from '@engine/index';
+import { getBrand } from '@/config/brand';
+import { companyPack } from '@/lib/data/compliance';
+import { ACTIVE_COMPANY_COOKIE, canEdit, getActiveMembership, getSession, type Membership, type Session } from '@/lib/data/workspace';
+import { attributesFromForm, isIsoDateText } from '@/lib/pack-forms';
+import { documentServices, documentSetup, ReviewRepository } from '@/lib/server/documents';
+import type { ActionState } from './action-state';
+
+/** How long an invite link works. */
+const INVITE_DAYS = 7;
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+/** text — takes the form and a field name, returns its trimmed text ('' if absent). */
+function text(form: FormData, name: string): string {
+  return String(form.get(name) ?? '').trim();
+}
+
+/**
+ * editor — takes nothing, returns the session, the active company, and the
+ * company's rule pack, for an owner or admin. Returns an error message
+ * instead when the person may not make changes.
+ */
+async function editor(): Promise<{ session: Session; membership: Membership; pack: LoadedPack } | { error: string }> {
+  const session = await getSession();
+  const membership = await getActiveMembership(session);
+  if (!membership) return { error: 'Set up your company first.' };
+  if (!canEdit(membership.role)) return { error: 'Your role is read-only. Ask an owner or admin to make this change.' };
+  const chosen = await companyPack(session, membership.company_id);
+  if (!chosen) return { error: 'Your company has no rule pack turned on yet.' };
+  return { session, membership, pack: chosen.pack };
+}
+
+/**
+ * loadSubject — takes the session, the active company and a subject id,
+ * returns the subject's kind and time zone, or null if the person cannot
+ * see it in this company (row-level security hides other companies).
+ */
+async function loadSubject(session: Session, companyId: string, subjectId: string) {
+  const { data } = await session.supabase
+    .from('subjects')
+    .select('id, kind, time_zone, display_name, archived_at')
+    .eq('company_id', companyId)
+    .eq('id', subjectId)
+    .maybeSingle();
+  return data as { id: string; kind: string; time_zone: string; display_name: string; archived_at: string | null } | null;
+}
+
+/** sectionPath — takes a subject kind, returns its dashboard address (e.g. /app/staff). */
+function sectionPath(kind: string): string {
+  const s = getBrand().app.sections.find((x) => x.kind === kind);
+  return s ? `/app/${s.path}` : '/app';
+}
+
+/** siteUrl — the site's own address, for links people copy (invites). */
+async function siteUrl(): Promise<string> {
+  if (process.env.NEXT_PUBLIC_SITE_URL) return process.env.NEXT_PUBLIC_SITE_URL.replace(/\/$/, '');
+  const h = await headers();
+  const host = h.get('x-forwarded-host') ?? h.get('host') ?? 'localhost:3000';
+  const proto = h.get('x-forwarded-proto') ?? (host.startsWith('localhost') ? 'http' : 'https');
+  return `${proto}://${host}`;
+}
+
+/** friendly — turns a database error into plain English without internals. */
+function friendly(message: string): string {
+  if (/row-level security|permission/i.test(message)) return 'You do not have permission to do that.';
+  if (/duplicate key/i.test(message)) return 'That is already recorded.';
+  return 'Something went wrong saving that. Please try again.';
+}
+
+// ---------------------------------------------------------------------------
+// Company setup
+// ---------------------------------------------------------------------------
+
+/**
+ * createCompany — sets up a new company with the signed-in person as owner
+ * and turns on the brand's rule pack (e.g. Michigan AFC).
+ * Form fields: name. On success, goes to /app.
+ */
+export async function createCompany(_prev: ActionState, form: FormData): Promise<ActionState> {
+  const session = await getSession();
+  const name = text(form, 'name').slice(0, 120);
+  if (!name) return { error: 'Please enter your company name.' };
+
+  // create_company makes the company and the owner membership in one step.
+  const { data: companyId, error } = await session.supabase.rpc('create_company', { company_name: name });
+  if (error || !companyId) return { error: friendly(error?.message ?? '') };
+
+  const { error: packError } = await session.supabase
+    .from('company_rule_packs')
+    .insert({ company_id: companyId, pack_id: getBrand().app.rulePackId });
+  if (packError) return { error: friendly(packError.message) };
+
+  (await cookies()).set(ACTIVE_COMPANY_COOKIE, String(companyId), { httpOnly: true, sameSite: 'lax', secure: true, path: '/' });
+  redirect('/app');
+}
+
+/** switchCompany — for people in several companies: remembers which one to show. Form field: company_id. */
+export async function switchCompany(form: FormData): Promise<void> {
+  const session = await getSession();
+  const id = text(form, 'company_id');
+  if (session.memberships.some((m) => m.company_id === id)) {
+    (await cookies()).set(ACTIVE_COMPANY_COOKIE, id, { httpOnly: true, sameSite: 'lax', secure: true, path: '/' });
+  }
+  redirect('/app');
+}
+
+// ---------------------------------------------------------------------------
+// Subjects: homes, staff...
+// ---------------------------------------------------------------------------
+
+/**
+ * addSubject — adds a home, a staff member, etc.
+ * Form fields: kind, display_name, attr:* (the pack's attributes),
+ * link:<link_type> (subjects to link to), event:<event_type> (dates).
+ * On success, opens the new record.
+ */
+export async function addSubject(_prev: ActionState, form: FormData): Promise<ActionState> {
+  const ctx = await editor();
+  if ('error' in ctx) return ctx;
+  const { session, membership, pack } = ctx;
+
+  const kind = text(form, 'kind');
+  const kindDef = pack.pack.subject_kinds[kind];
+  if (!kindDef || !getBrand().app.sections.some((s) => s.kind === kind)) return { error: 'Unknown kind of record.' };
+  const name = text(form, 'display_name').slice(0, 80);
+  if (!name) return { error: 'Please enter a name.' };
+
+  const { data: created, error } = await session.supabase
+    .from('subjects')
+    .insert({
+      company_id: membership.company_id,
+      kind,
+      display_name: name,
+      attributes: attributesFromForm(kindDef.attributes, form),
+      // "Today" for this record is worked out in the pack's time zone (house rule 8).
+      time_zone: pack.pack.pack.time_zone,
+    })
+    .select('id')
+    .single();
+  if (error || !created) return { error: friendly(error?.message ?? '') };
+
+  // Optional links (e.g. works at a home) and dates (e.g. hire date).
+  const linkError = await saveLinks(session, membership.company_id, pack, kind, created.id, form);
+  if (linkError) return { error: linkError };
+  for (const [eventType, def] of Object.entries(pack.pack.events)) {
+    if (def.subject_kind !== kind) continue;
+    const date = text(form, `event:${eventType}`);
+    if (!date) continue;
+    if (!isIsoDateText(date)) return { error: 'Please enter dates as real calendar dates.' };
+    await session.supabase.from('subject_events').insert({
+      company_id: membership.company_id,
+      subject_id: created.id,
+      event_type: eventType,
+      occurred_on: date,
+      time_zone: pack.pack.pack.time_zone,
+    });
+  }
+
+  revalidatePath('/app', 'layout');
+  redirect(`${sectionPath(kind)}/${created.id}`);
+}
+
+/**
+ * saveLinks — sets which subjects a subject links to, for every link type
+ * the pack declares from its kind (e.g. a person works_at homes). Ticked
+ * boxes named link:<link_type> hold the target ids. Adds new links and
+ * removes unticked ones. Returns an error message, or null.
+ */
+async function saveLinks(
+  session: Session,
+  companyId: string,
+  pack: LoadedPack,
+  kind: string,
+  subjectId: string,
+  form: FormData,
+): Promise<string | null> {
+  for (const [linkType, def] of Object.entries(pack.pack.link_types)) {
+    if (def.from !== kind) continue;
+    if (!form.has(`linkset:${linkType}`)) continue; // this form does not edit this link type
+    const wanted = new Set(form.getAll(`link:${linkType}`).map(String));
+
+    // Only targets of the right kind in this company count.
+    const { data: targets } = await session.supabase.from('subjects').select('id').eq('company_id', companyId).eq('kind', def.to);
+    const valid = new Set((targets ?? []).map((t) => t.id as string));
+    const { data: existing } = await session.supabase
+      .from('subject_links')
+      .select('id, to_subject_id')
+      .eq('company_id', companyId)
+      .eq('from_subject_id', subjectId)
+      .eq('link_type', linkType);
+
+    const have = new Set((existing ?? []).map((l) => l.to_subject_id as string));
+    const toRemove = (existing ?? []).filter((l) => !wanted.has(l.to_subject_id as string)).map((l) => l.id as string);
+    const toAdd = [...wanted].filter((id) => valid.has(id) && !have.has(id));
+
+    if (toRemove.length) {
+      const { error } = await session.supabase.from('subject_links').delete().in('id', toRemove);
+      if (error) return friendly(error.message);
+    }
+    if (toAdd.length) {
+      const { error } = await session.supabase
+        .from('subject_links')
+        .insert(toAdd.map((to) => ({ company_id: companyId, from_subject_id: subjectId, to_subject_id: to, link_type: linkType })));
+      if (error) return friendly(error.message);
+    }
+  }
+  return null;
+}
+
+/**
+ * updateSubject — changes a record's name, attributes (e.g. roles) and
+ * links (e.g. which homes a person works at).
+ * Form fields: subject_id, display_name, attr:*, linkset:*, link:*.
+ */
+export async function updateSubject(_prev: ActionState, form: FormData): Promise<ActionState> {
+  const ctx = await editor();
+  if ('error' in ctx) return ctx;
+  const { session, membership, pack } = ctx;
+  const subject = await loadSubject(session, membership.company_id, text(form, 'subject_id'));
+  if (!subject) return { error: 'Record not found.' };
+  const kindDef = pack.pack.subject_kinds[subject.kind];
+  if (!kindDef) return { error: 'This kind of record is not in your rule pack.' };
+
+  const name = text(form, 'display_name').slice(0, 80);
+  if (!name) return { error: 'Please enter a name.' };
+  const { error } = await session.supabase
+    .from('subjects')
+    .update({ display_name: name, attributes: attributesFromForm(kindDef.attributes, form) })
+    .eq('id', subject.id);
+  if (error) return { error: friendly(error.message) };
+
+  const linkError = await saveLinks(session, membership.company_id, pack, subject.kind, subject.id, form);
+  if (linkError) return { error: linkError };
+
+  revalidatePath('/app', 'layout');
+  return { message: 'Saved.' };
+}
+
+/**
+ * setArchived — archives a record (left, closed) or brings it back.
+ * Archived records keep their history for audits, drop out of lists, and
+ * their linked worker loses access. Form fields: subject_id, archive ("1" or "0").
+ */
+export async function setArchived(form: FormData): Promise<void> {
+  const ctx = await editor();
+  if ('error' in ctx) return;
+  const { session, membership } = ctx;
+  const subject = await loadSubject(session, membership.company_id, text(form, 'subject_id'));
+  if (!subject) return;
+  await session.supabase
+    .from('subjects')
+    .update({ archived_at: text(form, 'archive') === '1' ? new Date().toISOString() : null })
+    .eq('id', subject.id);
+  revalidatePath('/app', 'layout');
+}
+
+// ---------------------------------------------------------------------------
+// Events and credentials
+// ---------------------------------------------------------------------------
+
+/**
+ * addEvent — records a dated event (hire date, first independent shift,
+ * last day...). Rule packs measure due dates from these.
+ * Form fields: subject_id, event_type, occurred_on.
+ */
+export async function addEvent(_prev: ActionState, form: FormData): Promise<ActionState> {
+  const ctx = await editor();
+  if ('error' in ctx) return ctx;
+  const { session, membership, pack } = ctx;
+  const subject = await loadSubject(session, membership.company_id, text(form, 'subject_id'));
+  if (!subject) return { error: 'Record not found.' };
+
+  const eventType = text(form, 'event_type');
+  const def = pack.pack.events[eventType];
+  if (!def || def.subject_kind !== subject.kind) return { error: 'Please choose an event from the list.' };
+  const date = text(form, 'occurred_on');
+  if (!isIsoDateText(date)) return { error: 'Please enter a real date.' };
+
+  const { error } = await session.supabase.from('subject_events').insert({
+    company_id: membership.company_id,
+    subject_id: subject.id,
+    event_type: eventType,
+    occurred_on: date,
+    time_zone: subject.time_zone,
+  });
+  if (error) return { error: friendly(error.message) };
+  revalidatePath('/app', 'layout');
+  return { message: 'Date saved.' };
+}
+
+/** deleteEvent — removes a mistyped event. Form fields: event_id. */
+export async function deleteEvent(form: FormData): Promise<void> {
+  const ctx = await editor();
+  if ('error' in ctx) return;
+  await ctx.session.supabase.from('subject_events').delete().eq('company_id', ctx.membership.company_id).eq('id', text(form, 'event_id'));
+  revalidatePath('/app', 'layout');
+}
+
+/**
+ * recordCredential — an owner or admin records proof they hold in their own
+ * files (for example a training sign-in sheet in the staff file), without
+ * uploading anything.
+ *
+ * Only sources the rule pack marks "held_by: operator" may be used here,
+ * and the pack's own checks (checkReviewedValues) decide whether that
+ * source can prove that credential. A person entered it, so it counts as
+ * "Reviewed by a person" (level 3), capped at the source's maximum.
+ * Form fields: subject_id, credential_type, source_id, issuer_name, issued_on, expires_on.
+ */
+export async function recordCredential(_prev: ActionState, form: FormData): Promise<ActionState> {
+  const ctx = await editor();
+  if ('error' in ctx) return ctx;
+  const { session, membership, pack } = ctx;
+  const subject = await loadSubject(session, membership.company_id, text(form, 'subject_id'));
+  if (!subject) return { error: 'Record not found.' };
+
+  const sourceId = text(form, 'source_id');
+  const source = pack.pack.sources.find((s) => s.id === sourceId);
+  if (!source || source.held_by !== 'operator') return { error: 'Please choose one of your own records as the source.' };
+
+  const values = {
+    credential_type: text(form, 'credential_type'),
+    issuer_name: text(form, 'issuer_name').slice(0, 120) || null,
+    issued_on: text(form, 'issued_on') || null,
+    expires_on: text(form, 'expires_on') || null,
+    issuer_time_zone: subject.time_zone,
+    source_id: sourceId,
+  };
+  let level: number;
+  try {
+    level = checkReviewedValues(pack, subject.kind, values);
+  } catch (err) {
+    if (err instanceof ReviewError) return { error: err.message };
+    throw err;
+  }
+  if (!values.issued_on && !values.expires_on) return { error: 'Please enter the completion date (and the end date, if it has one).' };
+
+  const { error } = await session.supabase.from('credentials').insert({
+    company_id: membership.company_id,
+    subject_id: subject.id,
+    ...values,
+    verification_level: level,
+    review_status: 'verified',
+    created_by: session.userId,
+  });
+  if (error) return { error: friendly(error.message) };
+  revalidatePath('/app', 'layout');
+  return { message: 'Recorded.' };
+}
+
+// ---------------------------------------------------------------------------
+// Worker invites
+// ---------------------------------------------------------------------------
+
+/**
+ * createInvite — makes a one-time link a worker opens to sign up (or log
+ * in) and see their own records. The code is random (24 bytes); only its
+ * SHA-256 fingerprint is stored, so the link is shown here once.
+ * Form fields: subject_id. Returns { link }.
+ */
+export async function createInvite(_prev: ActionState, form: FormData): Promise<ActionState> {
+  const ctx = await editor();
+  if ('error' in ctx) return ctx;
+  const { session, membership } = ctx;
+  const subject = await loadSubject(session, membership.company_id, text(form, 'subject_id'));
+  if (!subject || subject.kind !== getBrand().app.inviteKind) return { error: 'Invites are for staff records only.' };
+  if (subject.archived_at) return { error: 'This record is archived.' };
+
+  const code = randomBytes(24).toString('base64url');
+  const { error } = await session.supabase.from('subject_invites').insert({
+    company_id: membership.company_id,
+    subject_id: subject.id,
+    code_hash: createHash('sha256').update(code, 'utf8').digest('hex'),
+    created_by: session.userId,
+    expires_at: new Date(Date.now() + INVITE_DAYS * 24 * 60 * 60 * 1000).toISOString(),
+  });
+  if (error) return { error: friendly(error.message) };
+  revalidatePath(`${sectionPath(subject.kind)}/${subject.id}`);
+  return { link: `${await siteUrl()}/join?code=${code}`, message: `Copy this link and send it to ${subject.display_name}. It works once, for ${INVITE_DAYS} days.` };
+}
+
+/** cancelInvite — deletes an unused invite. Form fields: invite_id. */
+export async function cancelInvite(form: FormData): Promise<void> {
+  const ctx = await editor();
+  if ('error' in ctx) return;
+  await ctx.session.supabase.from('subject_invites').delete().eq('company_id', ctx.membership.company_id).eq('id', text(form, 'invite_id')).is('claimed_at', null);
+  revalidatePath('/app', 'layout');
+}
+
+// ---------------------------------------------------------------------------
+// Uploads and review
+// ---------------------------------------------------------------------------
+
+/**
+ * uploadDocument — receives one file for a record and runs the phase 2
+ * pipeline: file checks, virus scan, metadata removal, encryption, private
+ * storage, then the date reader. The upload then waits for a person.
+ *
+ * Who may upload: an owner/admin of the record's company, or the worker
+ * the record belongs to (their own documents). Checked as the person
+ * first; the server key is used only after that.
+ * Form fields: subject_id, file.
+ */
+export async function uploadDocument(_prev: ActionState, form: FormData): Promise<ActionState> {
+  const setup = documentSetup();
+  if (!setup.ready) return { error: 'Uploads are not switched on yet. Your administrator is setting up secure storage and virus scanning.' };
+
+  const session = await getSession();
+  const subjectId = text(form, 'subject_id');
+  // Reading the subject as the person: row-level security returns it only
+  // to members of its company or to the worker it belongs to.
+  const { data: subject } = await session.supabase
+    .from('subjects')
+    .select('id, company_id, kind, account_user_id, archived_at')
+    .eq('id', subjectId)
+    .maybeSingle();
+  if (!subject || subject.archived_at) return { error: 'Record not found.' };
+  const membership = session.memberships.find((m) => m.company_id === subject.company_id);
+  const isSelf = subject.account_user_id === session.userId;
+  if (!isSelf && !(membership && canEdit(membership.role))) return { error: 'You can upload only your own documents.' };
+
+  const file = form.get('file');
+  if (!(file instanceof File) || file.size === 0) return { error: 'Please choose a file.' };
+
+  const chosen = await companyPack(session, subject.company_id as string);
+  if (!chosen) return { error: 'This company has no rule pack turned on yet.' };
+
+  const services = documentServices();
+  const { document } = await processUpload(
+    services,
+    {
+      company_id: subject.company_id as string,
+      subject_id: subject.id as string,
+      uploaded_by: session.userId,
+      claimed_type: file.type || null,
+      bytes: new Uint8Array(await file.arrayBuffer()),
+    },
+    candidatesFor(chosen.pack, subject.kind as string),
+  );
+
+  revalidatePath('/app', 'layout');
+  if (document.status === 'awaiting_review') return { message: 'Uploaded. It will count once an administrator checks it.' };
+  return { error: document.rejection_reason ?? 'The file could not be accepted.' };
+}
+
+/**
+ * approveDocument — a person accepts an upload after checking (and
+ * correcting) the dates. Creates a verified credential through the
+ * person's own connection (see ReviewRepository).
+ * Form fields: document_id, credential_type, source_id, issuer_name,
+ * issued_on, expires_on, sensitive ("on" if an ID or account number is
+ * visible), note.
+ */
+export async function approveDocument(_prev: ActionState, form: FormData): Promise<ActionState> {
+  const ctx = await editor();
+  if ('error' in ctx) return ctx;
+  const { session, membership, pack } = ctx;
+  if (!documentSetup().ready) return { error: 'Uploads are not switched on yet.' };
+  const services = documentServices();
+
+  const documentId = text(form, 'document_id');
+  const doc = await services.repo.getDocument(documentId);
+  if (!doc || doc.company_id !== membership.company_id) return { error: 'Document not found.' };
+  const subject = await loadSubject(session, membership.company_id, doc.subject_id);
+  if (!subject) return { error: 'Record not found.' };
+
+  try {
+    await approveUpload(
+      { repo: new ReviewRepository(services.server, session.supabase), store: services.store },
+      {
+        documentId,
+        reviewerUserId: session.userId,
+        pack,
+        subjectKind: subject.kind,
+        values: {
+          credential_type: text(form, 'credential_type'),
+          issuer_name: text(form, 'issuer_name').slice(0, 120) || null,
+          issued_on: text(form, 'issued_on') || null,
+          expires_on: text(form, 'expires_on') || null,
+          issuer_time_zone: subject.time_zone,
+          source_id: text(form, 'source_id'),
+        },
+        sensitiveNumbersVisible: form.get('sensitive') === 'on',
+        note: text(form, 'note').slice(0, 500) || undefined,
+      },
+    );
+    revalidatePath('/app', 'layout');
+  } catch (err) {
+    if (err instanceof ReviewError) return { error: err.message };
+    return { error: err instanceof Error ? err.message : 'Could not approve this document.' };
+  }
+  redirect('/app/review?done=approved');
+}
+
+/**
+ * rejectDocument — a person refuses an upload (wrong document, unreadable,
+ * looks altered). The file is deleted. Form fields: document_id, reason.
+ */
+export async function rejectDocument(_prev: ActionState, form: FormData): Promise<ActionState> {
+  const ctx = await editor();
+  if ('error' in ctx) return ctx;
+  const { session, membership } = ctx;
+  if (!documentSetup().ready) return { error: 'Uploads are not switched on yet.' };
+  const services = documentServices();
+
+  const documentId = text(form, 'document_id');
+  const doc = await services.repo.getDocument(documentId);
+  if (!doc || doc.company_id !== membership.company_id) return { error: 'Document not found.' };
+  const reason = text(form, 'reason');
+  if (!reason) return { error: 'Please say why, so the person knows what to upload instead.' };
+
+  try {
+    await rejectUpload({ repo: new ReviewRepository(services.server, session.supabase), store: services.store }, { documentId, reviewerUserId: session.userId, reason });
+  } catch (err) {
+    if (err instanceof ReviewError) return { error: err.message };
+    return { error: err instanceof Error ? err.message : 'Could not reject this document.' };
+  }
+  revalidatePath('/app', 'layout');
+  redirect('/app/review?done=rejected');
+}
+
+// ---------------------------------------------------------------------------
+// Reminder contacts
+// ---------------------------------------------------------------------------
+
+/**
+ * addContact — adds an email address that gets reminders: for one record
+ * (subject_id set, e.g. the worker themself) or for the whole company
+ * (e.g. the office). Text messages come later, with a consent step (US law).
+ * Form fields: email, subject_id (optional).
+ */
+export async function addContact(_prev: ActionState, form: FormData): Promise<ActionState> {
+  const ctx = await editor();
+  if ('error' in ctx) return ctx;
+  const { session, membership, pack } = ctx;
+  const email = text(form, 'email').toLowerCase();
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return { error: 'Please enter a valid email address.' };
+  const subjectId = text(form, 'subject_id') || null;
+  if (subjectId && !(await loadSubject(session, membership.company_id, subjectId))) return { error: 'Record not found.' };
+
+  const { error } = await session.supabase
+    .from('notification_contacts')
+    .insert({ company_id: membership.company_id, subject_id: subjectId, channel: 'email', address: email, time_zone: pack.pack.pack.time_zone });
+  if (error) return { error: friendly(error.message) };
+  revalidatePath('/app', 'layout');
+  return { message: 'Reminder email added.' };
+}
+
+/** removeContact — deletes a reminder contact. Form fields: contact_id. */
+export async function removeContact(form: FormData): Promise<void> {
+  const ctx = await editor();
+  if ('error' in ctx) return;
+  await ctx.session.supabase.from('notification_contacts').delete().eq('company_id', ctx.membership.company_id).eq('id', text(form, 'contact_id'));
+  revalidatePath('/app', 'layout');
+}

@@ -1,0 +1,448 @@
+/**
+ * page.tsx (/app/staff/<id>, /app/homes/<id>, ...) — one record's page.
+ *
+ * WHAT IT SHOWS
+ *   - every requirement that applies, with the engine's status, dates and
+ *     plain-English reasons (the "passport");
+ *   - records on file (credentials), and a form to record one from the
+ *     operator's own files;
+ *   - uploaded documents and an upload box;
+ *   - details (name, attributes such as roles, links such as homes);
+ *   - dates (hire date and other events the rule pack measures from);
+ *   - for staff: invite links so they can sign in, and reminder emails;
+ *   - for places: who is linked to it (e.g. staff working at a home).
+ * Owners and admins can change things; viewers only read.
+ */
+import Link from 'next/link';
+import { notFound } from 'next/navigation';
+import { candidatesFor } from '@engine-src/extraction/candidates';
+import { loadCompanySnapshot } from '@/lib/data/compliance';
+import { canEdit, requireMembership } from '@/lib/data/workspace';
+import { DOCUMENT_STATUS_LABELS, formatDate, formatMoment, friendlyReason, humanize, relativeDays, worstStatus } from '@/lib/format';
+import { documentSetup } from '@/lib/server/documents';
+import { sectionByKind, sectionByPath, subjectHref } from '@/lib/sections';
+import { getBrand } from '@/config/brand';
+import { ActionForm } from '@/components/app/ActionForm';
+import { AttributeInputs } from '@/components/app/AttributeInputs';
+import { InviteBox } from '@/components/app/InviteBox';
+import { StatusBadge, ToneBadge } from '@/components/app/StatusBadge';
+import { SubmitButton } from '@/components/app/SubmitButton';
+import { UploadForm } from '@/components/app/UploadForm';
+import { buttonClass, Card, CardHeader, EmptyState, Field, inputClass, Notice, PageHeader } from '@/components/app/ui';
+import {
+  addContact,
+  addEvent,
+  createInvite,
+  cancelInvite,
+  deleteEvent,
+  recordCredential,
+  removeContact,
+  setArchived,
+  updateSubject,
+  uploadDocument,
+} from '../../actions';
+
+/** Words for the four verification levels (same as the engine's VERIFICATION_LEVELS). */
+const LEVELS: Record<number, string> = { 1: 'Self-reported', 2: 'Document on file', 3: 'Reviewed by a person', 4: 'Confirmed with the source' };
+
+/** SubjectPage — takes the section and record id from the address, returns the record's page. */
+export default async function SubjectPage({ params }: { params: Promise<{ section: string; id: string }> }) {
+  const { section: sectionPath, id } = await params;
+  const section = sectionByPath(sectionPath);
+  if (!section) notFound();
+
+  const { session, membership } = await requireMembership();
+  const snapshot = await loadCompanySnapshot(session, membership.company_id);
+  if (!snapshot) return <Notice tone="warn">Your company has no rule pack turned on yet.</Notice>;
+  const subject = snapshot.subjects.find((s) => s.id === id && s.kind === section.kind);
+  if (!subject) notFound();
+
+  const pack = snapshot.pack.pack;
+  const kindDef = pack.subject_kinds[subject.kind];
+  const editable = canEdit(membership.role) && !subject.archived_at;
+  const evaluated = snapshot.evaluated.get(subject.id);
+  const results = evaluated?.results ?? [];
+  const byId = new Map(snapshot.subjects.map((s) => [s.id, s]));
+  const candidates = candidatesFor(snapshot.pack, subject.kind);
+  const typeName = new Map(candidates.map((c) => [c.credential_type, c.name]));
+  const operatorSources = pack.sources.filter((s) => s.held_by === 'operator');
+  // Credential types that can be recorded from the operator's own files:
+  // those some requirement accepts from an operator-held source (the rule
+  // pack decides; e.g. a CPR card must be uploaded, a fire drill log need not).
+  const operatorIds = new Set(operatorSources.map((s) => s.id));
+  const recordable = candidates.filter((c) =>
+    pack.requirements.some(
+      (r) =>
+        ((r.credential_type ?? r.id) === c.credential_type || r.also_satisfied_by.includes(c.credential_type)) &&
+        r.evidence.sources.some((src) => operatorIds.has(src)),
+    ),
+  );
+  const events = snapshot.events.filter((e) => e.subject_id === subject.id);
+  const eventTypes = Object.entries(pack.events).filter(([, d]) => d.subject_kind === subject.kind);
+  const credentials = snapshot.credentials.filter((c) => c.subject_id === subject.id);
+  const outgoing = Object.entries(pack.link_types).filter(([, d]) => d.from === subject.kind);
+  const incoming = Object.entries(pack.link_types).filter(([, d]) => d.to === subject.kind);
+  const isInviteKind = subject.kind === getBrand().app.inviteKind;
+  const setup = documentSetup();
+
+  // Documents, invites and reminder contacts for this record (row-level security applies).
+  const [docs, invites, contacts] = await Promise.all([
+    session.supabase
+      .from('documents')
+      .select('id, status, rejection_reason, created_at, reviewed_at, credential_id, original_deleted_at')
+      .eq('subject_id', subject.id)
+      .order('created_at', { ascending: false })
+      .limit(30),
+    isInviteKind
+      ? session.supabase.from('subject_invites').select('id, created_at, expires_at, claimed_at').eq('subject_id', subject.id).order('created_at', { ascending: false }).limit(5)
+      : Promise.resolve({ data: [] as { id: string; created_at: string; expires_at: string; claimed_at: string | null }[] }),
+    session.supabase.from('notification_contacts').select('id, address, channel').eq('subject_id', subject.id),
+  ]);
+
+  const worst = worstStatus(results.map((r) => r.status));
+
+  return (
+    <>
+      <PageHeader
+        back={{ href: `/app/${section.path}`, label: section.label }}
+        title={subject.display_name}
+        description={
+          <span className="flex flex-wrap items-center gap-2">
+            {subject.archived_at ? <ToneBadge tone="muted">Archived {formatMoment(subject.archived_at)}</ToneBadge> : <StatusBadge status={worst === 'not_applicable' ? 'met' : worst} label={results.length === 0 ? 'Nothing due' : undefined} />}
+            <span className="text-sm text-slate-500">
+              {section.singular} · checked against {pack.pack.name} {pack.pack.version} as of {formatDate(evaluated?.report.as_of)}
+            </span>
+          </span>
+        }
+      />
+
+      <div className="grid gap-6 lg:grid-cols-3">
+        {/* Left: requirements, records and documents */}
+        <div className="space-y-6 lg:col-span-2">
+          <Card>
+            <CardHeader title="Requirements" description="What the rules ask of this record, and where each one stands." />
+            {results.length === 0 ? (
+              <EmptyState title="No requirements apply" body={subject.kind === getBrand().app.inviteKind ? 'Tick this person’s roles under Details, so the right rules apply.' : undefined} />
+            ) : (
+              <ul className="divide-y divide-slate-900/5">
+                {results.map((r) => (
+                  <li key={r.requirement_id} className="px-5 py-3">
+                    <details>
+                      <summary className="flex cursor-pointer list-none items-center justify-between gap-4">
+                        <div className="min-w-0">
+                          <p className="font-medium">{r.name}</p>
+                          <p className="text-sm text-slate-500">
+                            {r.valid_until
+                              ? `Good until ${formatDate(r.valid_until)} (${relativeDays(r.days_until_expiry)})`
+                              : r.due_on
+                                ? `Due ${formatDate(r.due_on)}`
+                                : r.status === 'met'
+                                  ? 'No end date'
+                                  : 'Tap for details'}
+                            {r.verification_level ? ` · ${LEVELS[r.verification_level]}` : ''}
+                          </p>
+                        </div>
+                        <StatusBadge status={r.status} />
+                      </summary>
+                      <div className="mt-2 rounded-xl bg-slate-50 p-3 text-sm text-slate-700">
+                        <ul className="list-disc space-y-1 pl-5">
+                          {r.reasons.map((reason, i) => (
+                            <li key={i}>{friendlyReason(reason)}</li>
+                          ))}
+                        </ul>
+                        {r.warnings.length ? (
+                          <ul className="mt-2 list-disc space-y-1 pl-5 text-amber-800">
+                            {r.warnings.map((w, i) => (
+                              <li key={i}>{w}</li>
+                            ))}
+                          </ul>
+                        ) : null}
+                      </div>
+                    </details>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Card>
+
+          <Card>
+            <CardHeader title="Records on file" description="Cards, certificates and trainings counted for this record. A renewal adds a new record; old ones are kept." />
+            {credentials.length === 0 ? (
+              <EmptyState title="Nothing on file yet" />
+            ) : (
+              <ul className="divide-y divide-slate-900/5">
+                {credentials.map((c) => (
+                  <li key={c.id} className="flex items-center justify-between gap-4 px-5 py-3 text-sm">
+                    <div className="min-w-0">
+                      <p className="font-medium">{typeName.get(c.credential_type) ?? humanize(c.credential_type)}</p>
+                      <p className="text-slate-500">
+                        {c.issued_on ? `Done ${formatDate(c.issued_on)}` : 'No completion date'}
+                        {c.expires_on ? ` · ends ${formatDate(c.expires_on)}` : ''}
+                        {c.issuer_name ? ` · ${c.issuer_name}` : ''}
+                        {c.source_id ? ` · ${humanize(c.source_id)}` : ''}
+                      </p>
+                    </div>
+                    <ToneBadge tone={c.review_status === 'verified' ? 'good' : c.review_status === 'rejected' ? 'bad' : 'warn'}>
+                      {c.replaced_by ? 'Replaced' : c.review_status === 'verified' ? LEVELS[c.verification_level] : humanize(c.review_status)}
+                    </ToneBadge>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {editable && operatorSources.length > 0 && recordable.length > 0 ? (
+              <details className="border-t border-slate-900/5">
+                <summary className="cursor-pointer list-none px-5 py-3 text-sm font-semibold text-brand">+ Record from your own files</summary>
+                <ActionForm action={recordCredential} className="grid gap-4 px-5 pb-5 sm:grid-cols-2">
+                  <input type="hidden" name="subject_id" value={subject.id} />
+                  <div className="sm:col-span-2">
+                    <Field label="What it is" hint="Only things the rules let you prove from your own files are listed. Cards like CPR must be uploaded.">
+                      <select name="credential_type" required className={inputClass}>
+                        {recordable.map((c) => (
+                          <option key={c.credential_type} value={c.credential_type}>
+                            {c.name}
+                          </option>
+                        ))}
+                      </select>
+                    </Field>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <Field label="Where the proof is kept">
+                      <select name="source_id" required className={inputClass}>
+                        {operatorSources.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.description}
+                          </option>
+                        ))}
+                      </select>
+                    </Field>
+                  </div>
+                  <Field label="Completed or issued on">
+                    <input type="date" name="issued_on" className={inputClass} />
+                  </Field>
+                  <Field label="Ends on (if printed)" hint="Leave empty if it has no end date.">
+                    <input type="date" name="expires_on" className={inputClass} />
+                  </Field>
+                  <div className="sm:col-span-2">
+                    <Field label="Given by (optional)" hint="e.g. the training company">
+                      <input name="issuer_name" maxLength={120} className={inputClass} />
+                    </Field>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <SubmitButton>Save record</SubmitButton>
+                  </div>
+                </ActionForm>
+              </details>
+            ) : null}
+          </Card>
+
+          <Card>
+            <CardHeader title="Uploaded documents" description="Uploads count only after an owner or admin checks them." />
+            {(docs.data ?? []).length === 0 ? (
+              <EmptyState title="No uploads yet" />
+            ) : (
+              <ul className="divide-y divide-slate-900/5">
+                {(docs.data ?? []).map((d) => (
+                  <li key={d.id} className="flex items-center justify-between gap-4 px-5 py-3 text-sm">
+                    <div>
+                      <p className="font-medium">Uploaded {formatMoment(d.created_at as string)}</p>
+                      <p className="text-slate-500">
+                        {d.rejection_reason ? String(d.rejection_reason) : d.original_deleted_at ? 'Original deleted (dates kept)' : ''}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      {d.status === 'awaiting_review' && editable ? (
+                        <Link className="text-sm font-medium text-brand hover:underline" href={`/app/review/${d.id}`}>
+                          Review
+                        </Link>
+                      ) : null}
+                      <ToneBadge tone={d.status === 'verified' ? 'good' : d.status === 'awaiting_review' || d.status === 'awaiting_extraction' ? 'warn' : 'bad'}>
+                        {DOCUMENT_STATUS_LABELS[d.status as string] ?? String(d.status)}
+                      </ToneBadge>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {editable ? (
+              <div className="border-t border-slate-900/5 p-5">
+                <UploadForm action={uploadDocument} subjectId={subject.id} enabled={setup.ready} disabledNote="Uploads switch on once secure storage and virus scanning are set up. Until then, record trainings from your own files." />
+              </div>
+            ) : null}
+          </Card>
+        </div>
+
+        {/* Right: details, dates, links, access */}
+        <div className="space-y-6">
+          {incoming.map(([linkType, def]) => {
+            const linked = snapshot.links.filter((l) => l.link_type === linkType && l.to_subject_id === subject.id).map((l) => byId.get(l.from_subject_id)).filter((s) => s && !s.archived_at);
+            const fromSection = sectionByKind(def.from);
+            return (
+              <Card key={linkType}>
+                <CardHeader title={`${fromSection?.label ?? humanize(def.from)} (${humanize(linkType).toLowerCase()})`} description={def.description} />
+                {linked.length === 0 ? (
+                  <EmptyState title="Nobody linked yet" />
+                ) : (
+                  <ul className="divide-y divide-slate-900/5">
+                    {linked.map((s) => {
+                      const st = worstStatus((snapshot.evaluated.get(s!.id)?.results ?? []).map((r) => r.status));
+                      return (
+                        <li key={s!.id}>
+                          <Link href={subjectHref(s!.kind, s!.id)} className="flex items-center justify-between gap-3 px-5 py-2.5 text-sm hover:bg-slate-50">
+                            <span className="font-medium">{s!.display_name}</span>
+                            <StatusBadge status={st === 'not_applicable' ? 'met' : st} />
+                          </Link>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </Card>
+            );
+          })}
+
+          <Card>
+            <CardHeader title="Details" />
+            {editable && kindDef ? (
+              <ActionForm action={updateSubject} className="space-y-4 p-5">
+                <input type="hidden" name="subject_id" value={subject.id} />
+                <Field label="Name">
+                  <input name="display_name" required maxLength={80} defaultValue={subject.display_name} className={inputClass} />
+                </Field>
+                <AttributeInputs defs={kindDef.attributes} values={subject.attributes} />
+                {outgoing.map(([linkType, def]) => {
+                  const current = new Set(snapshot.links.filter((l) => l.from_subject_id === subject.id && l.link_type === linkType).map((l) => l.to_subject_id));
+                  const targets = snapshot.subjects.filter((t) => t.kind === def.to && (!t.archived_at || current.has(t.id)));
+                  return (
+                    <fieldset key={linkType}>
+                      <input type="hidden" name={`linkset:${linkType}`} value="1" />
+                      <legend className="text-sm font-medium text-slate-700">{humanize(linkType)}</legend>
+                      {targets.length === 0 ? <p className="text-sm text-slate-500">Nothing to link to yet.</p> : null}
+                      <div className="mt-1.5 space-y-1.5">
+                        {targets.map((t) => (
+                          <label key={t.id} className="flex items-center gap-2 text-sm">
+                            <input type="checkbox" name={`link:${linkType}`} value={t.id} defaultChecked={current.has(t.id)} className="size-4 rounded border-slate-300 text-brand" />
+                            {t.display_name}
+                          </label>
+                        ))}
+                      </div>
+                    </fieldset>
+                  );
+                })}
+                <SubmitButton>Save details</SubmitButton>
+              </ActionForm>
+            ) : (
+              <div className="space-y-1 p-5 text-sm text-slate-600">
+                {Object.entries(subject.attributes).map(([k, v]) => (
+                  <p key={k}>
+                    <span className="font-medium text-slate-700">{humanize(k)}:</span> {Array.isArray(v) ? v.map((x) => humanize(String(x))).join(', ') || '—' : String(v)}
+                  </p>
+                ))}
+              </div>
+            )}
+          </Card>
+
+          {eventTypes.length > 0 ? (
+            <Card>
+              <CardHeader title="Dates" description="Due dates are measured from these." />
+              {events.length === 0 ? (
+                <EmptyState title="No dates yet" />
+              ) : (
+                <ul className="divide-y divide-slate-900/5">
+                  {events.map((e) => (
+                    <li key={e.id} className="flex items-center justify-between gap-3 px-5 py-2.5 text-sm">
+                      <span>
+                        <span className="font-medium">{humanize(e.event_type)}</span> · {formatDate(e.occurred_on)}
+                      </span>
+                      {editable ? (
+                        <form action={deleteEvent}>
+                          <input type="hidden" name="event_id" value={e.id} />
+                          <button className="text-xs text-slate-400 hover:text-rose-600">Remove</button>
+                        </form>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {editable ? (
+                <ActionForm action={addEvent} className="space-y-3 border-t border-slate-900/5 p-5">
+                  <input type="hidden" name="subject_id" value={subject.id} />
+                  <select name="event_type" className={inputClass} aria-label="Which date">
+                    {eventTypes.map(([t, d]) => (
+                      <option key={t} value={t} title={d.description}>
+                        {humanize(t)}
+                      </option>
+                    ))}
+                  </select>
+                  <input type="date" name="occurred_on" required className={inputClass} aria-label="Date" />
+                  <SubmitButton variant="quiet">Add date</SubmitButton>
+                </ActionForm>
+              ) : null}
+            </Card>
+          ) : null}
+
+          {isInviteKind ? (
+            <Card>
+              <CardHeader title="Sign-in for this person" description="Lets them see their own statuses and upload their own documents. They cannot see anyone else." />
+              <div className="space-y-4 p-5 text-sm">
+                {subject.account_user_id ? <Notice tone="success">This person has signed in and is linked to this record.</Notice> : null}
+                {(invites.data ?? []).length > 0 ? (
+                  <ul className="space-y-1.5 text-slate-600">
+                    {(invites.data ?? []).map((inv) => (
+                      <li key={inv.id} className="flex items-center justify-between gap-2">
+                        <span>
+                          Link made {formatMoment(inv.created_at)} ·{' '}
+                          {inv.claimed_at ? `used ${formatMoment(inv.claimed_at)}` : new Date(inv.expires_at) < new Date() ? 'expired' : 'not used yet'}
+                        </span>
+                        {!inv.claimed_at && editable ? (
+                          <form action={cancelInvite}>
+                            <input type="hidden" name="invite_id" value={inv.id} />
+                            <button className="text-xs text-slate-400 hover:text-rose-600">Cancel</button>
+                          </form>
+                        ) : null}
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+                {editable && !subject.account_user_id ? <InviteBox action={createInvite} subjectId={subject.id} /> : null}
+              </div>
+            </Card>
+          ) : null}
+
+          <Card>
+            <CardHeader title="Reminder emails" description="Who hears about this record’s renewals. Company-wide contacts are in Settings." />
+            <div className="space-y-3 p-5 text-sm">
+              {(contacts.data ?? []).map((c) => (
+                <div key={c.id} className="flex items-center justify-between gap-2">
+                  <span>{c.address}</span>
+                  {editable ? (
+                    <form action={removeContact}>
+                      <input type="hidden" name="contact_id" value={c.id} />
+                      <button className="text-xs text-slate-400 hover:text-rose-600">Remove</button>
+                    </form>
+                  ) : null}
+                </div>
+              ))}
+              {editable ? (
+                <ActionForm action={addContact} className="flex gap-2">
+                  <input type="hidden" name="subject_id" value={subject.id} />
+                  <input type="email" name="email" required placeholder="name@example.com" className={inputClass} aria-label="Email" />
+                  <SubmitButton variant="quiet">Add</SubmitButton>
+                </ActionForm>
+              ) : null}
+              <p className="text-xs text-slate-500">Reminder emails start once the daily reminder job is switched on.</p>
+            </div>
+          </Card>
+
+          {canEdit(membership.role) ? (
+            <form action={setArchived}>
+              <input type="hidden" name="subject_id" value={subject.id} />
+              <input type="hidden" name="archive" value={subject.archived_at ? '0' : '1'} />
+              <button className={subject.archived_at ? buttonClass.quiet : buttonClass.danger}>{subject.archived_at ? 'Restore this record' : `Archive this ${section.singular.toLowerCase()}`}</button>
+              {!subject.archived_at ? <p className="mt-2 text-xs text-slate-500">Archived records keep their history for inspections. Record a last-day date first for staff who left.</p> : null}
+            </form>
+          ) : null}
+        </div>
+      </div>
+    </>
+  );
+}
