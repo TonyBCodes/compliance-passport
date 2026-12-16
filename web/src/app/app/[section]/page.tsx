@@ -9,6 +9,7 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { Plus } from 'lucide-react';
+import { getBrand } from '@/config/brand';
 import { loadCompanySnapshot } from '@/lib/data/compliance';
 import { canEdit, requireMembership } from '@/lib/data/workspace';
 import { ATTENTION_STATUSES, humanize, worstStatus } from '@/lib/format';
@@ -88,6 +89,12 @@ export default async function SectionPage({
             <Field label="Name" hint="A short name people recognize. Not a legal name field.">
               <input name="display_name" required maxLength={80} placeholder={section.namePlaceholder} className={inputClass} />
             </Field>
+            {/* Staff only: their own email, for the sign-in invite and their reminders. */}
+            {section.kind === getBrand().app.inviteKind ? (
+              <Field label="Email (optional)" hint="Their own email. You can email them a sign-in invite, and they get reminders about their own renewals.">
+                <input type="email" name="own_email" maxLength={254} placeholder="name@example.com" className={inputClass} />
+              </Field>
+            ) : null}
             <AttributeInputs defs={kindDef.attributes} />
             {outgoing.map(([linkType, def]) => {
               const targets = snapshot.subjects.filter((t) => t.kind === def.to && !t.archived_at);
