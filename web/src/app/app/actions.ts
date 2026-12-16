@@ -31,7 +31,7 @@ import type { LoadedPack } from '@engine/index';
 import { getBrand } from '@/config/brand';
 import { companyPack } from '@/lib/data/compliance';
 import { ACTIVE_COMPANY_COOKIE, canEdit, getActiveMembership, getSession, type Membership, type Session } from '@/lib/data/workspace';
-import { attributesFromForm, isIsoDateText } from '@/lib/pack-forms';
+import { attributesFromForm, isIsoDateText, requiredProblems, type LinkTypeDef } from '@/lib/pack-forms';
 import { documentServices, documentSetup, ReviewRepository } from '@/lib/server/documents';
 import type { ActionState } from './action-state';
 
@@ -157,13 +157,20 @@ export async function addSubject(_prev: ActionState, form: FormData): Promise<Ac
   const name = text(form, 'display_name').slice(0, 80);
   if (!name) return { error: 'Please enter a name.' };
 
+  // Check the pack's "required" answers (e.g. staff need at least one role
+  // and at least one home) BEFORE saving anything, so a half-made record
+  // is never left behind.
+  const attributes = attributesFromForm(kindDef.attributes, form);
+  const missing = await checkRequired(session, membership.company_id, pack, kind, attributes, form);
+  if (missing) return { error: missing };
+
   const { data: created, error } = await session.supabase
     .from('subjects')
     .insert({
       company_id: membership.company_id,
       kind,
       display_name: name,
-      attributes: attributesFromForm(kindDef.attributes, form),
+      attributes,
       // "Today" for this record is worked out in the pack's time zone (house rule 8).
       time_zone: pack.pack.pack.time_zone,
     })
@@ -190,6 +197,47 @@ export async function addSubject(_prev: ActionState, form: FormData): Promise<Ac
 
   revalidatePath('/app', 'layout');
   redirect(`${sectionPath(kind)}/${created.id}`);
+}
+
+/**
+ * checkRequired — takes the session, company, pack, kind of record, the
+ * attributes about to be saved and the form; returns one error message
+ * listing every required answer that is missing, or null when all is well.
+ *
+ * Which answers are required comes from the rule pack ("required: true" on
+ * an attribute or link type; house rule 3). Only picked targets that really
+ * are records of the right kind in this company count, the same test
+ * saveLinks uses, so a made-up id cannot satisfy the rule.
+ */
+async function checkRequired(
+  session: Session,
+  companyId: string,
+  pack: LoadedPack,
+  kind: string,
+  attributes: Record<string, unknown>,
+  form: FormData,
+): Promise<string | null> {
+  const linkDefs: Record<string, LinkTypeDef> = {};
+  const linkCounts: Record<string, number> = {};
+  for (const [linkType, def] of Object.entries(pack.pack.link_types)) {
+    if (def.from !== kind) continue;
+    linkDefs[linkType] = def;
+    if (!def.required) continue; // only required links need counting
+    const wanted = form.getAll(`link:${linkType}`).map(String);
+    if (wanted.length === 0) {
+      linkCounts[linkType] = 0;
+      continue;
+    }
+    const { data: targets } = await session.supabase
+      .from('subjects')
+      .select('id')
+      .eq('company_id', companyId)
+      .eq('kind', def.to)
+      .in('id', wanted);
+    linkCounts[linkType] = (targets ?? []).length;
+  }
+  const problems = requiredProblems(pack.pack.subject_kinds[kind]?.attributes ?? {}, attributes, linkDefs, linkCounts);
+  return problems.length ? problems.join(' ') : null;
 }
 
 /**
@@ -255,9 +303,16 @@ export async function updateSubject(_prev: ActionState, form: FormData): Promise
 
   const name = text(form, 'display_name').slice(0, 80);
   if (!name) return { error: 'Please enter a name.' };
+
+  // The same required answers apply when editing, so nobody can untick
+  // every role or every home after the record is added.
+  const attributes = attributesFromForm(kindDef.attributes, form);
+  const missing = await checkRequired(session, membership.company_id, pack, subject.kind, attributes, form);
+  if (missing) return { error: missing };
+
   const { error } = await session.supabase
     .from('subjects')
-    .update({ display_name: name, attributes: attributesFromForm(kindDef.attributes, form) })
+    .update({ display_name: name, attributes })
     .eq('id', subject.id);
   if (error) return { error: friendly(error.message) };
 

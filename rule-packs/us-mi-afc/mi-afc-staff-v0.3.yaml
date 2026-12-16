@@ -61,6 +61,9 @@ subject_kinds:
     attributes:
       roles:
         type: list
+        # The owner's rule (Dec 15, 2026): staff cannot be added without at
+        # least one role ticked.
+        required: true
         description: >-
           What the person does. Everyone is staff; add the roles that apply.
           One person can hold several roles.
@@ -83,6 +86,9 @@ link_types:
   works_at:
     from: person
     to: home
+    # The owner's rule (Dec 15, 2026): staff cannot be added without at
+    # least one home they work at.
+    required: true
     description: The person is assigned to work at this home.
 
 # -----------------------------------------------------------------------------

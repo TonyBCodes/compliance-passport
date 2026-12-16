@@ -136,3 +136,24 @@ describe('catching mistakes in a pack', () => {
     expect(() => loadRulePack('pack: [unclosed')).toThrow(RulePackError);
   });
 });
+
+// "required" flags on attributes and link types: data-entry rules the pack
+// declares (house rule 3), e.g. staff need a role and a home they work at.
+describe('required answers', () => {
+  it('Michigan AFC requires at least one role and at least one works_at home', async () => {
+    const loaded = await miAfc();
+    expect(loaded.pack.subject_kinds.person?.attributes.roles?.required).toBe(true);
+    expect(loaded.pack.link_types.works_at?.required).toBe(true);
+  });
+
+  it('defaults to not required when a pack leaves it out', async () => {
+    const loaded = await miAfc();
+    expect(loaded.pack.subject_kinds.home?.attributes.specially_certified?.required).toBe(false);
+  });
+
+  it('rejects a "required" that is not true or false', () => {
+    const data = miniPack();
+    data.link_types.works_at.required = 'yes';
+    expect(problemsWith(data).length).toBeGreaterThan(0);
+  });
+});
