@@ -9,7 +9,8 @@
  *   - uploaded documents and an upload box;
  *   - details (name, attributes such as roles, links such as homes);
  *   - dates (hire date and other events the rule pack measures from);
- *   - for staff: invite links so they can sign in, and reminder emails;
+ *   - for staff: their own email (under Details), an invite to sign in
+ *     (emailed to them, or a link to copy), and reminder emails;
  *   - for places: who is linked to it (e.g. staff working at a home).
  * Owners and admins can change things; viewers only read.
  */
@@ -110,8 +111,11 @@ export default async function SubjectPage({ params }: { params: Promise<{ sectio
     isInviteKind
       ? session.supabase.from('subject_invites').select('id, created_at, expires_at, claimed_at').eq('subject_id', subject.id).order('created_at', { ascending: false }).limit(5)
       : Promise.resolve({ data: [] as { id: string; created_at: string; expires_at: string; claimed_at: string | null }[] }),
-    session.supabase.from('notification_contacts').select('id, address, channel').eq('subject_id', subject.id),
+    session.supabase.from('notification_contacts').select('id, address, channel, is_subject_self').eq('subject_id', subject.id),
   ]);
+  // The person's own email (staff records), if one is saved. It is also one
+  // of the record's reminder emails, so they hear about their own renewals.
+  const ownEmail = ((contacts.data ?? []).find((c) => c.is_subject_self)?.address as string | undefined) ?? null;
 
   const worst = worstStatus(results.map((r) => r.status));
 
@@ -330,6 +334,11 @@ export default async function SubjectPage({ params }: { params: Promise<{ sectio
                 <Field label="Name">
                   <input name="display_name" required maxLength={80} defaultValue={subject.display_name} className={inputClass} />
                 </Field>
+                {isInviteKind ? (
+                  <Field label="Email (optional)" hint="Their own email. Their sign-in invite and reminders about their own renewals go here.">
+                    <input type="email" name="own_email" maxLength={254} defaultValue={ownEmail ?? ''} placeholder="name@example.com" className={inputClass} />
+                  </Field>
+                ) : null}
                 <AttributeInputs defs={kindDef.attributes} values={subject.attributes} />
                 {outgoing.map(([linkType, def]) => {
                   const current = new Set(snapshot.links.filter((l) => l.from_subject_id === subject.id && l.link_type === linkType).map((l) => l.to_subject_id));
@@ -358,6 +367,11 @@ export default async function SubjectPage({ params }: { params: Promise<{ sectio
               </ActionForm>
             ) : (
               <div className="space-y-1 p-5 text-sm text-slate-600">
+                {isInviteKind ? (
+                  <p>
+                    <span className="font-medium text-slate-700">Email:</span> {ownEmail ?? '—'}
+                  </p>
+                ) : null}
                 {Object.entries(subject.attributes).map(([k, v]) => (
                   <p key={k}>
                     <span className="font-medium text-slate-700">{humanize(k)}:</span> {Array.isArray(v) ? v.map((x) => humanize(String(x))).join(', ') || '—' : String(v)}
@@ -429,7 +443,7 @@ export default async function SubjectPage({ params }: { params: Promise<{ sectio
                     ))}
                   </ul>
                 ) : null}
-                {editable && !subject.account_user_id ? <InviteBox action={createInvite} subjectId={subject.id} /> : null}
+                {editable && !subject.account_user_id ? <InviteBox action={createInvite} subjectId={subject.id} ownEmail={ownEmail} /> : null}
               </div>
             </Card>
           ) : null}
@@ -439,7 +453,10 @@ export default async function SubjectPage({ params }: { params: Promise<{ sectio
             <div className="space-y-3 p-5 text-sm">
               {(contacts.data ?? []).map((c) => (
                 <div key={c.id} className="flex items-center justify-between gap-2">
-                  <span>{c.address}</span>
+                  <span>
+                    {c.address}
+                    {c.is_subject_self ? <span className="text-slate-500"> (their own email)</span> : null}
+                  </span>
                   {editable ? (
                     <form action={removeContact}>
                       <input type="hidden" name="contact_id" value={c.id} />

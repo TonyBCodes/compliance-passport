@@ -1,7 +1,8 @@
 /**
  * actions.ts — the dashboard's "do something" steps, run on the server:
  * set up a company, add homes and staff, record dates and trainings,
- * invite a worker, upload a document, approve or reject an upload.
+ * invite a worker (by email or by a link to copy), upload a document,
+ * approve or reject an upload.
  *
  * SAFETY RULES EVERY ACTION FOLLOWS
  *   - Reads and writes go through the signed-in person's own Supabase
@@ -27,12 +28,14 @@ import { redirect } from 'next/navigation';
 import { approveUpload, checkReviewedValues, rejectUpload, ReviewError } from '@engine-src/documents/review';
 import { processUpload } from '@engine-src/documents/pipeline';
 import { candidatesFor } from '@engine-src/extraction/candidates';
+import { composeInviteEmail } from '@engine-src/invites/invite-email';
 import type { LoadedPack } from '@engine/index';
 import { getBrand } from '@/config/brand';
 import { companyPack } from '@/lib/data/compliance';
 import { ACTIVE_COMPANY_COOKIE, canEdit, getActiveMembership, getSession, type Membership, type Session } from '@/lib/data/workspace';
 import { attributesFromForm, isIsoDateText, requiredProblems, type LinkTypeDef } from '@/lib/pack-forms';
 import { documentServices, documentSetup, ReviewRepository } from '@/lib/server/documents';
+import { emailSender } from '@/lib/server/email';
 import type { ActionState } from './action-state';
 
 /** How long an invite link works. */
@@ -90,6 +93,85 @@ async function siteUrl(): Promise<string> {
   const host = h.get('x-forwarded-host') ?? h.get('host') ?? 'localhost:3000';
   const proto = h.get('x-forwarded-proto') ?? (host.startsWith('localhost') ? 'http' : 'https');
   return `${proto}://${host}`;
+}
+
+/** The same email shape the database checks (notification_contacts). */
+const EMAIL_SHAPE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+
+/**
+ * ownEmailFromForm — takes the form, returns the person's own email from
+ * the "own_email" box (lower-cased, '' when left empty), or an error when
+ * the box holds something that is not an email address.
+ */
+function ownEmailFromForm(form: FormData): { email: string } | { error: string } {
+  const email = text(form, 'own_email').toLowerCase().slice(0, 254);
+  if (email && !EMAIL_SHAPE.test(email)) return { error: 'Please enter a valid email address, or leave Email empty.' };
+  return { email };
+}
+
+/**
+ * saveOwnEmail — sets (or clears) the person's own email on a record.
+ * Takes: the session, company, record id, the email ('' = remove it) and
+ * the time zone for reminders. Returns an error message, or null.
+ *
+ * WHERE IT IS KEPT
+ *   As one of the record's reminder contacts, marked is_subject_self (see
+ *   migration 20261220000000_staff_own_email.sql). So the person gets
+ *   reminders about their own requirements with no extra setup, and their
+ *   invite can be emailed to them.
+ *
+ * THE CASES
+ *   - empty box: the old own email (if any) is removed, so they stop
+ *     getting reminders there.
+ *   - the address is already one of this record's reminder emails: that
+ *     row is marked as their own, rather than adding a second copy (which
+ *     would send every reminder twice).
+ *   - a new address: the old own email row is changed to the new address
+ *     (keeping its id keeps the "already sent" history), or a row is added.
+ */
+async function saveOwnEmail(session: Session, companyId: string, subjectId: string, email: string, timeZone: string): Promise<string | null> {
+  const { data: existing, error: readError } = await session.supabase
+    .from('notification_contacts')
+    .select('id, address, is_subject_self')
+    .eq('company_id', companyId)
+    .eq('subject_id', subjectId)
+    .eq('channel', 'email');
+  if (readError) return friendly(readError.message);
+  const rows = (existing ?? []) as { id: string; address: string; is_subject_self: boolean }[];
+  const current = rows.find((r) => r.is_subject_self) ?? null;
+
+  if (current && current.address === email) return null; // nothing changed
+
+  if (!email) {
+    if (!current) return null;
+    const { error } = await session.supabase.from('notification_contacts').delete().eq('id', current.id);
+    return error ? friendly(error.message) : null;
+  }
+
+  const sameAddress = rows.find((r) => r.address === email && !r.is_subject_self);
+  if (sameAddress) {
+    // Remove the old own email first: only one row per record may carry the flag.
+    if (current) {
+      const { error } = await session.supabase.from('notification_contacts').delete().eq('id', current.id);
+      if (error) return friendly(error.message);
+    }
+    const { error } = await session.supabase.from('notification_contacts').update({ is_subject_self: true }).eq('id', sameAddress.id);
+    return error ? friendly(error.message) : null;
+  }
+
+  if (current) {
+    const { error } = await session.supabase.from('notification_contacts').update({ address: email }).eq('id', current.id);
+    return error ? friendly(error.message) : null;
+  }
+  const { error } = await session.supabase.from('notification_contacts').insert({
+    company_id: companyId,
+    subject_id: subjectId,
+    channel: 'email',
+    address: email,
+    time_zone: timeZone,
+    is_subject_self: true,
+  });
+  return error ? friendly(error.message) : null;
 }
 
 /** friendly — turns a database error into plain English without internals. */
@@ -194,6 +276,12 @@ export async function addSubject(_prev: ActionState, form: FormData): Promise<Ac
   const name = text(form, 'display_name').slice(0, 80);
   if (!name) return { error: 'Please enter a name.' };
 
+  // The person's own email (only asked for on staff records). Checked
+  // before saving anything, so a typo never leaves a half-made record.
+  const isPerson = kind === getBrand().app.inviteKind;
+  const own = isPerson ? ownEmailFromForm(form) : { email: '' };
+  if ('error' in own) return own;
+
   // Check the pack's "required" answers (e.g. staff need at least one role
   // and at least one home) BEFORE saving anything, so a half-made record
   // is never left behind.
@@ -214,6 +302,11 @@ export async function addSubject(_prev: ActionState, form: FormData): Promise<Ac
     .select('id')
     .single();
   if (error || !created) return { error: friendly(error?.message ?? '') };
+
+  if (own.email) {
+    const emailError = await saveOwnEmail(session, membership.company_id, created.id, own.email, pack.pack.pack.time_zone);
+    if (emailError) return { error: emailError };
+  }
 
   // Optional links (e.g. works at a home) and dates (e.g. hire date).
   const linkError = await saveLinks(session, membership.company_id, pack, kind, created.id, form);
@@ -347,6 +440,11 @@ export async function updateSubject(_prev: ActionState, form: FormData): Promise
   const missing = await checkRequired(session, membership.company_id, pack, subject.kind, attributes, form);
   if (missing) return { error: missing };
 
+  // The person's own email, when this form shows the Email box.
+  const isPerson = subject.kind === getBrand().app.inviteKind;
+  const own = isPerson && form.has('own_email') ? ownEmailFromForm(form) : null;
+  if (own && 'error' in own) return own;
+
   const { error } = await session.supabase
     .from('subjects')
     .update({ display_name: name, attributes })
@@ -355,6 +453,11 @@ export async function updateSubject(_prev: ActionState, form: FormData): Promise
 
   const linkError = await saveLinks(session, membership.company_id, pack, subject.kind, subject.id, form);
   if (linkError) return { error: linkError };
+
+  if (own) {
+    const emailError = await saveOwnEmail(session, membership.company_id, subject.id, own.email, subject.time_zone);
+    if (emailError) return { error: emailError };
+  }
 
   revalidatePath('/app', 'layout');
   return { message: 'Saved.' };
@@ -479,8 +582,15 @@ export async function recordCredential(_prev: ActionState, form: FormData): Prom
 /**
  * createInvite — makes a one-time link a worker opens to sign up (or log
  * in) and see their own records. The code is random (24 bytes); only its
- * SHA-256 fingerprint is stored, so the link is shown here once.
- * Form fields: subject_id. Returns { link }.
+ * SHA-256 fingerprint is stored, so the link can be shown or sent once.
+ *
+ * TWO WAYS TO DELIVER IT (form field "deliver")
+ *   "email"  we email the link to the person's own email on their record.
+ *            If emailing is not switched on, or the send fails, the link
+ *            is shown to copy instead, so the admin is never stuck.
+ *   "link"   (or missing) the link is shown once, with a Copy button, for
+ *            the admin to send any way they like (text, in person...).
+ * Form fields: subject_id, deliver. Returns { message } or { link, message }.
  */
 export async function createInvite(_prev: ActionState, form: FormData): Promise<ActionState> {
   const ctx = await editor();
@@ -489,18 +599,62 @@ export async function createInvite(_prev: ActionState, form: FormData): Promise<
   const subject = await loadSubject(session, membership.company_id, text(form, 'subject_id'));
   if (!subject || subject.kind !== getBrand().app.inviteKind) return { error: 'Invites are for staff records only.' };
   if (subject.archived_at) return { error: 'This record is archived.' };
+  const byEmail = text(form, 'deliver') === 'email';
+
+  // For email, look up the person's own email BEFORE making a code, so a
+  // missing address does not leave an unused invite behind.
+  let to: string | null = null;
+  if (byEmail) {
+    const { data: own } = await session.supabase
+      .from('notification_contacts')
+      .select('address')
+      .eq('company_id', membership.company_id)
+      .eq('subject_id', subject.id)
+      .eq('is_subject_self', true)
+      .maybeSingle();
+    to = (own?.address as string | undefined) ?? null;
+    if (!to) return { error: 'Add this person’s email under Details first, or make a link to copy.' };
+  }
 
   const code = randomBytes(24).toString('base64url');
-  const { error } = await session.supabase.from('subject_invites').insert({
-    company_id: membership.company_id,
-    subject_id: subject.id,
-    code_hash: createHash('sha256').update(code, 'utf8').digest('hex'),
-    created_by: session.userId,
-    expires_at: new Date(Date.now() + INVITE_DAYS * 24 * 60 * 60 * 1000).toISOString(),
-  });
-  if (error) return { error: friendly(error.message) };
+  const { data: invite, error } = await session.supabase
+    .from('subject_invites')
+    .insert({
+      company_id: membership.company_id,
+      subject_id: subject.id,
+      code_hash: createHash('sha256').update(code, 'utf8').digest('hex'),
+      created_by: session.userId,
+      expires_at: new Date(Date.now() + INVITE_DAYS * 24 * 60 * 60 * 1000).toISOString(),
+    })
+    .select('id')
+    .single();
+  if (error || !invite) return { error: friendly(error?.message ?? '') };
   revalidatePath(`${sectionPath(subject.kind)}/${subject.id}`);
-  return { link: `${await siteUrl()}/join?code=${code}`, message: `Copy this link and send it to ${subject.display_name}. It works once, for ${INVITE_DAYS} days.` };
+  const link = `${await siteUrl()}/join?code=${code}`;
+  const copyMessage = `Copy this link and send it to ${subject.display_name}. It works once, for ${INVITE_DAYS} days.`;
+
+  if (!byEmail || !to) return { link, message: copyMessage };
+
+  const sender = emailSender();
+  if (!sender) {
+    return { link, message: `Emailing is not switched on yet, so copy this link and send it to ${subject.display_name} yourself. It works once, for ${INVITE_DAYS} days.` };
+  }
+  const content = composeInviteEmail({
+    personName: subject.display_name,
+    companyName: membership.company_name,
+    link,
+    validDays: INVITE_DAYS,
+    brand: getBrand().name,
+  });
+  try {
+    // The invite's id is the idempotency key: a retried request can never
+    // deliver the same invite twice.
+    await sender.send({ to, ...content, idempotencyKey: `invite-${invite.id}` });
+  } catch {
+    // Never show provider details or the key; the link still works.
+    return { link, message: `The email could not be sent just now. Copy this link and send it to ${subject.display_name} yourself. It works once, for ${INVITE_DAYS} days.` };
+  }
+  return { message: `Invite emailed to ${to}. The link in it works once, for ${INVITE_DAYS} days.` };
 }
 
 /** cancelInvite — deletes an unused invite. Form fields: invite_id. */
