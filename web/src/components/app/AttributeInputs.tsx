@@ -24,7 +24,11 @@ export function AttributeInputs({ defs, values = {} }: { defs: Record<string, At
           const chosen = new Set(Array.isArray(current) ? current.map(String) : []);
           return (
             <fieldset key={name}>
-              <legend className="text-sm font-medium text-slate-700">{humanize(name)}</legend>
+              <legend className="text-sm font-medium text-slate-700">
+                {humanize(name)}
+                {/* The pack can say at least one must be ticked (e.g. staff roles). */}
+                {def.required ? <span className="ml-1 font-normal text-rose-600">(pick at least one)</span> : null}
+              </legend>
               <p className="text-xs text-slate-500">{def.description}</p>
               <div className="mt-2 grid gap-1.5 sm:grid-cols-2">
                 {(def.values ?? []).map((v) => (
@@ -51,8 +55,11 @@ export function AttributeInputs({ defs, values = {} }: { defs: Record<string, At
         if (def.type === 'choice') {
           return (
             <label key={name} className="block">
-              <span className="text-sm font-medium text-slate-700">{humanize(name)}</span>
-              <select name={field} defaultValue={typeof current === 'string' ? current : ''} className={`mt-1 ${inputClass}`}>
+              <span className="text-sm font-medium text-slate-700">
+                {humanize(name)}
+                {def.required ? <span className="ml-1 font-normal text-rose-600">(required)</span> : null}
+              </span>
+              <select name={field} required={def.required} defaultValue={typeof current === 'string' ? current : ''} className={`mt-1 ${inputClass}`}>
                 <option value="">Not set</option>
                 {(def.values ?? []).map((v) => (
                   <option key={v} value={v}>
@@ -66,9 +73,13 @@ export function AttributeInputs({ defs, values = {} }: { defs: Record<string, At
         }
         return (
           <label key={name} className="block">
-            <span className="text-sm font-medium text-slate-700">{humanize(name)}</span>
+            <span className="text-sm font-medium text-slate-700">
+              {humanize(name)}
+              {def.required ? <span className="ml-1 font-normal text-rose-600">(required)</span> : null}
+            </span>
             <input
               name={field}
+              required={def.required}
               type={def.type === 'number' ? 'number' : def.type === 'date' ? 'date' : 'text'}
               defaultValue={current === undefined || current === null ? '' : String(current)}
               className={`mt-1 ${inputClass}`}

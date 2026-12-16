@@ -290,6 +290,13 @@ const attributeSchema = z.strictObject({
   description: z.string(),
   // For "choice" (one of) and "list" (several of): the allowed values.
   values: z.array(z.string()).min(1).optional(),
+  // required: true means the app will not save a record of this kind
+  // without an answer. For a "list" that means at least one value ticked
+  // (e.g. every staff member needs at least one role). Booleans are always
+  // answered (unticked = false), so required changes nothing for them.
+  // This is a data-entry rule the pack declares (house rule 3), not a
+  // compliance requirement: it never makes a requirement "met" or "missing".
+  required: z.boolean().default(false),
 });
 export type AttributeDefinition = z.infer<typeof attributeSchema>;
 
@@ -309,6 +316,10 @@ const linkTypeSchema = z.strictObject({
   from: id,
   to: id,
   description: z.string(),
+  // required: true means every "from" record must link to at least one
+  // "to" record before the app saves it (e.g. every staff member must work
+  // at at least one home). Like attribute "required", a data-entry rule.
+  required: z.boolean().default(false),
 });
 
 // ---------------------------------------------------------------------------

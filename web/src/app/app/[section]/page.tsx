@@ -95,7 +95,11 @@ export default async function SectionPage({
               return (
                 <fieldset key={linkType}>
                   <input type="hidden" name={`linkset:${linkType}`} value="1" />
-                  <legend className="text-sm font-medium text-slate-700">{humanize(linkType)}</legend>
+                  <legend className="text-sm font-medium text-slate-700">
+                    {humanize(linkType)}
+                    {/* The pack can say every record must link to at least one (e.g. staff work at a home). */}
+                    {def.required ? <span className="ml-1 font-normal text-rose-600">(pick at least one)</span> : null}
+                  </legend>
                   <p className="text-xs text-slate-500">{def.description}</p>
                   {targets.length === 0 ? (
                     <p className="mt-1 text-sm text-slate-500">
