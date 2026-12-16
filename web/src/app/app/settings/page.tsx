@@ -1,5 +1,6 @@
 /**
- * page.tsx (/app/settings) — company settings: who is in the company,
+ * page.tsx (/app/settings) — company settings: the company's name (owners
+ * can change it), who is in the company,
  * company-wide reminder emails, which rule pack is on, and whether
  * uploads are switched on (and if not, which settings are missing).
  */
@@ -10,12 +11,14 @@ import { documentSetup } from '@/lib/server/documents';
 import { ActionForm } from '@/components/app/ActionForm';
 import { SubmitButton } from '@/components/app/SubmitButton';
 import { Card, CardHeader, EmptyState, inputClass, Notice, PageHeader } from '@/components/app/ui';
-import { addContact, removeContact, switchCompany } from '../actions';
+import { addContact, removeContact, renameCompany, switchCompany } from '../actions';
 
 /** SettingsPage — takes nothing, returns the settings page for the active company. */
 export default async function SettingsPage() {
   const { session, membership } = await requireMembership();
   const editable = canEdit(membership.role);
+  // Renaming is owners only (the database's companies_update policy).
+  const isOwner = membership.role === 'owner';
   const chosen = await companyPack(session, membership.company_id);
   const setup = documentSetup();
 
@@ -28,6 +31,32 @@ export default async function SettingsPage() {
     <>
       <PageHeader title="Settings" description={membership.company_name} />
       <div className="grid gap-6 lg:grid-cols-2">
+        <Card>
+          <CardHeader title="Company name" description="Shown across your dashboard and on your workers' own pages." />
+          <div className="p-5 text-sm">
+            {isOwner ? (
+              <ActionForm action={renameCompany} className="flex gap-2">
+                {/* key resets the box to the saved name after a change. */}
+                <input
+                  key={membership.company_name}
+                  name="name"
+                  required
+                  maxLength={120}
+                  defaultValue={membership.company_name}
+                  className={inputClass}
+                  aria-label="Company name"
+                />
+                <SubmitButton variant="quiet">Save</SubmitButton>
+              </ActionForm>
+            ) : (
+              <p className="text-slate-700">
+                {membership.company_name}
+                <span className="block text-xs text-slate-500">Only an owner can change the company name.</span>
+              </p>
+            )}
+          </div>
+        </Card>
+
         <Card>
           <CardHeader title="Rules in use" />
           <div className="space-y-2 p-5 text-sm text-slate-700">
