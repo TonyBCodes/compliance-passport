@@ -1,0 +1,80 @@
+<!--
+  confirm-signup.html — the "Confirm your email" message new customers get
+  after signing up on the website.
+
+  Where it is used: paste this whole file into Supabase
+  (Authentication > Emails > Confirm signup > Message body). Supabase fills
+  in the {{ ... }} parts when it sends the email:
+    {{ .ConfirmationURL }}  the one-time link that confirms the account
+    {{ .Email }}            the address the person signed up with
+
+  Why it looks old-fashioned: email apps (Outlook especially) ignore modern
+  page layout, so emails use tables and inline styles. Colors match the
+  website's brand colors in web/src/app/globals.css.
+
+  No customer data beyond the email address is shown (house rule 5).
+-->
+<!DOCTYPE html>
+<html lang="en">
+  <body style="margin:0;padding:0;background:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0b1020;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f1f5f9;padding:32px 12px;">
+      <tr>
+        <td align="center">
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:520px;background:#ffffff;border-radius:20px;overflow:hidden;">
+            <!-- Colored band across the top (indigo to teal, like the site) -->
+            <tr>
+              <td style="height:6px;background:#4f46e5;background-image:linear-gradient(90deg,#4f46e5,#0ea5a4,#f59e0b);font-size:0;line-height:0;">&nbsp;</td>
+            </tr>
+            <tr>
+              <td style="padding:32px 36px 8px 36px;">
+                <!-- Logo: a checkmark badge plus the name, drawn with text so it shows even when images are blocked -->
+                <table role="presentation" cellpadding="0" cellspacing="0">
+                  <tr>
+                    <td style="width:32px;height:32px;border-radius:9px;background:#4f46e5;color:#ffffff;font-size:18px;font-weight:700;text-align:center;line-height:32px;">&#10003;</td>
+                    <td style="padding-left:10px;font-size:20px;font-weight:700;letter-spacing:-0.3px;">Docredi</td>
+                  </tr>
+                </table>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:16px 36px 0 36px;">
+                <h1 style="margin:0 0 12px 0;font-size:24px;line-height:1.25;font-weight:700;">Confirm your email to get started</h1>
+                <p style="margin:0 0 24px 0;font-size:16px;line-height:1.6;color:#475569;">
+                  Thanks for signing up. Tap the button below to confirm <strong style="color:#0b1020;">{{ .Email }}</strong> and open your Docredi account.
+                </p>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:0 36px;">
+                <!-- The button. A plain link inside a colored cell works in every email app. -->
+                <table role="presentation" cellpadding="0" cellspacing="0">
+                  <tr>
+                    <td style="border-radius:999px;background:#4f46e5;">
+                      <a href="{{ .ConfirmationURL }}" style="display:inline-block;padding:14px 28px;font-size:16px;font-weight:600;color:#ffffff;text-decoration:none;border-radius:999px;">Confirm my email</a>
+                    </td>
+                  </tr>
+                </table>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:24px 36px 0 36px;">
+                <p style="margin:0;font-size:13px;line-height:1.6;color:#64748b;">
+                  If the button doesn't work, copy this link into your browser:<br>
+                  <a href="{{ .ConfirmationURL }}" style="color:#4f46e5;word-break:break-all;">{{ .ConfirmationURL }}</a>
+                </p>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:24px 36px 32px 36px;">
+                <p style="margin:0;font-size:13px;line-height:1.6;color:#64748b;">
+                  Didn't sign up? You can ignore this email and no account will be created.
+                </p>
+              </td>
+            </tr>
+          </table>
+          <p style="margin:20px 0 0 0;font-size:12px;color:#94a3b8;">Docredi · Staff and home compliance, kept current · <a href="https://docredi.com" style="color:#94a3b8;">docredi.com</a></p>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>

@@ -42,6 +42,8 @@ npm run build
 ## Before going live (needs the owner's go-ahead)
 
 1. In Supabase: Authentication > URL Configuration, set the Site URL to the
-   real address and add `https://<site>/auth/callback` to the redirect list.
+   real address (e.g. `https://docredi.com`, not `http://localhost:3000`)
+   and add `https://<site>/**` to the Redirect URLs list. If the Site URL is
+   left as localhost, confirmation emails send people to localhost.
 2. In Vercel: create a project with **Root Directory = `web`**, and add the
    three environment variables from `.env.example`.
