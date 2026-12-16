@@ -23,6 +23,18 @@ export async function updateSession(request: NextRequest): Promise<NextResponse>
   const env = getSupabaseEnv();
   const isProtected = PROTECTED_PREFIXES.some((p) => request.nextUrl.pathname.startsWith(p));
 
+  // Safety net: if Supabase ever sends a confirmation link to the home page
+  // (it does this when the link's target is not on its allowed list), the
+  // one-time "?code=" arrives at "/" instead of "/auth/callback". Pass it on
+  // to the callback so the person still ends up signed in.
+  const code = request.nextUrl.searchParams.get('code');
+  if (request.nextUrl.pathname === '/' && code) {
+    const url = request.nextUrl.clone();
+    url.pathname = '/auth/callback';
+    url.search = `?code=${encodeURIComponent(code)}`;
+    return NextResponse.redirect(url);
+  }
+
   // No Supabase yet: public pages work, protected pages go to /login,
   // which explains that sign-in is not connected.
   if (!env) {

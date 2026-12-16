@@ -55,8 +55,10 @@ export async function signUp(_prev: AuthFormState, formData: FormData): Promise<
     email,
     password,
     options: {
-      // Where the confirmation email link sends them.
-      emailRedirectTo: `${await siteUrl()}/auth/callback?next=/app`,
+      // Where the confirmation email link sends them. Supabase only follows
+      // this if it is on the project's "Redirect URLs" list, so it is kept
+      // simple (no "?next=..."); the callback sends people to /app anyway.
+      emailRedirectTo: `${await siteUrl()}/auth/callback`,
       // Company name only: no sensitive data here (house rule 5).
       data: { company_name: company },
     },
