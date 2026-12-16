@@ -1,64 +1,242 @@
 /**
- * page.tsx (/app) — the signed-in home, where the real work will happen.
+ * page.tsx (/app) — the first page after logging in.
  *
- * proxy.ts already sends signed-out visitors to /login, but we check again
- * here, because a page should never rely on one guard alone.
- * The dashboard itself (homes, staff, uploads, reminders) comes in a later
- * change; for now this page confirms sign-in works end to end.
+ * It shows one of three things:
+ *   1. Company members: the Overview (how many homes and staff, what needs
+ *      attention now, what is coming due, uploads waiting for review).
+ *   2. A worker who is only linked to their own record: sends them to
+ *      /app/me ("My documents").
+ *   3. Someone with neither: the one-step company setup.
+ * A worker who just opened an invite link (and then signed up) is sent to
+ * /join/finish first, which links their account.
  */
+import Link from 'next/link';
+import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
-import type { Metadata } from 'next';
-import { UploadCloud, Users, FolderCheck } from 'lucide-react';
-import { Logo } from '@/components/Logo';
-import { createClient } from '@/lib/supabase/server';
-import { signOut } from '@/app/auth/actions';
+import { AlertTriangle, CalendarClock, ClipboardCheck, Home, Users } from 'lucide-react';
+import { getBrand } from '@/config/brand';
+import { attentionItems, loadCompanySnapshot } from '@/lib/data/compliance';
+import { getActiveMembership, getSession } from '@/lib/data/workspace';
+import { ATTENTION_STATUSES, formatDate, relativeDays, STATUS_INFO } from '@/lib/format';
+import { INVITE_COOKIE } from '@/lib/invite';
+import { Card, CardHeader, EmptyState, Field, inputClass, Notice, PageHeader } from '@/components/app/ui';
+import { StatusBadge } from '@/components/app/StatusBadge';
+import { ActionForm } from '@/components/app/ActionForm';
+import { SubmitButton } from '@/components/app/SubmitButton';
+import { createCompany } from './actions';
 
-export const metadata: Metadata = { title: 'Dashboard' };
+/** How far ahead "Coming up" looks, in days. */
+const COMING_UP_DAYS = 60;
 
-// Always render on request: this page depends on who is signed in.
-export const dynamic = 'force-dynamic';
+/** Severity numbers by status, for sorting. */
+const SEVERITY = Object.fromEntries(Object.entries(STATUS_INFO).map(([k, v]) => [k, v.severity]));
 
-/** AppHome — takes nothing, returns the dashboard placeholder for the signed-in user. */
+/** AppHome — takes nothing, returns the right first page for the visitor. */
 export default async function AppHome() {
-  const supabase = await createClient();
-  if (!supabase) redirect('/login');
+  // Just signed up from an invite link? Finish linking the account first.
+  if ((await cookies()).get(INVITE_COOKIE)) redirect('/join/finish');
 
-  // getClaims() checks the sign-in token is genuine before we trust it.
-  const { data } = await supabase.auth.getClaims();
-  const claims = data?.claims;
-  if (!claims) redirect('/login?next=/app');
+  const session = await getSession();
+  const membership = await getActiveMembership(session);
+  if (!membership) {
+    if (session.selfLinks.length > 0) redirect('/app/me');
+    return <CompanySetup defaultName={session.signupCompanyName} />;
+  }
 
-  const email = typeof claims.email === 'string' ? claims.email : 'there';
+  const brand = getBrand();
+  const snapshot = await loadCompanySnapshot(session, membership.company_id);
+  if (!snapshot) {
+    return (
+      <>
+        <PageHeader title="Overview" />
+        <Notice tone="warn">Your company has no rule pack turned on yet, so there is nothing to check. Please contact support.</Notice>
+      </>
+    );
+  }
 
-  const NEXT_UP = [
-    { icon: Users, title: 'Add your homes and staff', body: 'Start with one home and a few staff members.' },
-    { icon: UploadCloud, title: 'Upload certificates', body: 'Photos or PDFs. We read the dates for you.' },
-    { icon: FolderCheck, title: 'See your passport', body: 'Know exactly who is good, close, or overdue.' },
-  ];
+  const evaluated = [...snapshot.evaluated.values()];
+  const attention = attentionItems(evaluated, ATTENTION_STATUSES, SEVERITY);
+  // "Coming up": things not yet a problem that end or fall due soon.
+  const comingUp = attentionItems(evaluated, ['met', 'upcoming'], SEVERITY)
+    .filter((i) => {
+      const d = i.result.days_until_expiry;
+      return d !== null && d >= 0 && d <= COMING_UP_DAYS;
+    })
+    .sort((a, b) => (a.result.days_until_expiry ?? 0) - (b.result.days_until_expiry ?? 0));
+
+  const { count: pendingReviews } = await session.supabase
+    .from('documents')
+    .select('id', { count: 'exact', head: true })
+    .eq('company_id', membership.company_id)
+    .eq('status', 'awaiting_review');
+
+  // Counts per section (e.g. 3 homes, 14 staff) and how many are all good.
+  const sectionStats = brand.app.sections.map((s) => {
+    const items = evaluated.filter((e) => e.subject.kind === s.kind);
+    const allGood = items.filter((e) => e.results.every((r) => !ATTENTION_STATUSES.includes(r.status))).length;
+    return { section: s, total: items.length, allGood };
+  });
+  const people = evaluated.filter((e) => e.subject.kind === brand.app.inviteKind);
+  const isEmpty = evaluated.length === 0;
 
   return (
-    <div className="min-h-dvh bg-slate-50">
-      <header className="border-b border-slate-900/5 bg-white">
-        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-5">
-          <Logo />
-          <form action={signOut}>
-            <button className="rounded-full px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-900/5">Log out</button>
-          </form>
+    <>
+      <PageHeader title="Overview" description={`Statuses are worked out live from ${snapshot.pack.pack.pack.name} (version ${snapshot.pack.pack.pack.version}).`} />
+
+      {snapshot.pack.pack.pack.status === 'draft' ? (
+        <div className="mb-6">
+          <Notice tone="warn">
+            These rules are a <strong>draft</strong> that has not been checked by a lawyer yet. Use the statuses as a helpful guide, not as proof of
+            compliance.
+          </Notice>
         </div>
-      </header>
-      <main className="mx-auto max-w-6xl px-5 py-12">
-        <h1 className="text-3xl font-semibold tracking-tight">Welcome, {email}</h1>
-        <p className="mt-2 text-slate-600">Your dashboard is being built. Here is what you will do first.</p>
-        <div className="mt-10 grid gap-5 md:grid-cols-3">
-          {NEXT_UP.map(({ icon: Icon, title, body }) => (
-            <div key={title} className="rounded-3xl border border-slate-900/5 bg-white p-6 shadow-sm">
-              <Icon className="size-6 text-brand" />
-              <h2 className="mt-4 font-semibold">{title}</h2>
-              <p className="mt-1 text-sm text-slate-600">{body}</p>
-            </div>
-          ))}
+      ) : null}
+
+      {isEmpty ? (
+        <Card className="mb-8 p-6">
+          <h2 className="text-lg font-semibold">Let&apos;s get started</h2>
+          <ol className="mt-3 list-decimal space-y-1.5 pl-5 text-slate-600">
+            {brand.app.sections.map((s) => (
+              <li key={s.path}>
+                <Link className="font-medium text-brand hover:underline" href={`/app/${s.path}`}>
+                  Add your {s.label.toLowerCase()}
+                </Link>
+              </li>
+            ))}
+            <li>Record hire dates and the trainings you already have on file, or upload certificates.</li>
+            <li>Invite staff so they can upload their own documents.</li>
+          </ol>
+        </Card>
+      ) : null}
+
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        {sectionStats.map(({ section, total, allGood }, i) => {
+          const Icon = i === 0 ? Home : Users;
+          return (
+            <Link key={section.path} href={`/app/${section.path}`} className="rounded-2xl border border-slate-900/5 bg-white p-5 shadow-sm hover:border-brand/30">
+              <Icon className="size-5 text-brand" />
+              <p className="mt-3 text-3xl font-semibold">{total}</p>
+              <p className="text-sm text-slate-600">
+                {section.label} · {allGood} all good
+              </p>
+            </Link>
+          );
+        })}
+        <div className="rounded-2xl border border-slate-900/5 bg-white p-5 shadow-sm">
+          <AlertTriangle className="size-5 text-rose-600" />
+          <p className="mt-3 text-3xl font-semibold">{attention.length}</p>
+          <p className="text-sm text-slate-600">Items need attention</p>
         </div>
-      </main>
+        <Link href="/app/review" className="rounded-2xl border border-slate-900/5 bg-white p-5 shadow-sm hover:border-brand/30">
+          <ClipboardCheck className="size-5 text-amber-600" />
+          <p className="mt-3 text-3xl font-semibold">{pendingReviews ?? 0}</p>
+          <p className="text-sm text-slate-600">Uploads to review</p>
+        </Link>
+      </div>
+
+      <div className="mt-8 grid gap-6 lg:grid-cols-5">
+        <Card className="lg:col-span-3">
+          <CardHeader title="Needs attention" description="Expired, missing, waiting for review, or ending soon. Worst first." />
+          {attention.length === 0 ? (
+            <EmptyState title={isEmpty ? 'Nothing to check yet' : 'All clear'} body={isEmpty ? undefined : 'Nothing is expired, missing or ending soon.'} />
+          ) : (
+            <ul className="divide-y divide-slate-900/5">
+              {attention.slice(0, 25).map(({ subject, result }) => (
+                <li key={`${subject.id}-${result.requirement_id}`}>
+                  <SubjectRequirementRow subjectId={subject.id} kind={subject.kind} name={subject.display_name} requirement={result.name}>
+                    <div className="flex flex-col items-end gap-1">
+                      <StatusBadge status={result.status} />
+                      <span className="text-xs text-slate-500">
+                        {result.valid_until ? `Ends ${formatDate(result.valid_until)}` : result.due_on ? `Due ${formatDate(result.due_on)}` : ''}
+                      </span>
+                    </div>
+                  </SubjectRequirementRow>
+                </li>
+              ))}
+            </ul>
+          )}
+          {attention.length > 25 ? <p className="px-5 py-3 text-sm text-slate-500">And {attention.length - 25} more. Open each record to see them all.</p> : null}
+        </Card>
+
+        <Card className="lg:col-span-2">
+          <CardHeader title="Coming up" description={`Ending or due in the next ${COMING_UP_DAYS} days.`} />
+          {comingUp.length === 0 ? (
+            <EmptyState title="Nothing in the next two months" />
+          ) : (
+            <ul className="divide-y divide-slate-900/5">
+              {comingUp.slice(0, 15).map(({ subject, result }) => (
+                <li key={`${subject.id}-${result.requirement_id}`}>
+                  <SubjectRequirementRow subjectId={subject.id} kind={subject.kind} name={subject.display_name} requirement={result.name}>
+                    <span className="flex items-center gap-1.5 text-sm text-slate-600">
+                      <CalendarClock className="size-4" />
+                      {relativeDays(result.days_until_expiry)}
+                    </span>
+                  </SubjectRequirementRow>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+      </div>
+
+      {people.length > 0 ? (
+        <p className="mt-6 text-sm text-slate-500">
+          {people.filter((p) => p.subject.account_user_id).length} of {people.length} staff have signed in to upload their own documents.
+        </p>
+      ) : null}
+    </>
+  );
+}
+
+/**
+ * SubjectRequirementRow — one row: who/what, which requirement, and a
+ * right-hand detail (status or date). Links to the record's page.
+ */
+function SubjectRequirementRow({
+  subjectId,
+  kind,
+  name,
+  requirement,
+  children,
+}: {
+  subjectId: string;
+  kind: string;
+  name: string;
+  requirement: string;
+  children: React.ReactNode;
+}) {
+  const section = getBrand().app.sections.find((s) => s.kind === kind);
+  return (
+    <Link href={section ? `/app/${section.path}/${subjectId}` : '/app'} className="flex items-center justify-between gap-4 px-5 py-3 hover:bg-slate-50">
+      <div className="min-w-0">
+        <p className="truncate font-medium">{name}</p>
+        <p className="truncate text-sm text-slate-500">{requirement}</p>
+      </div>
+      {children}
+    </Link>
+  );
+}
+
+/** CompanySetup — the one-step form that creates the person's company. */
+function CompanySetup({ defaultName }: { defaultName: string }) {
+  const brand = getBrand();
+  return (
+    <div className="mx-auto max-w-lg py-10">
+      <h1 className="text-3xl font-semibold tracking-tight">Welcome to {brand.name}</h1>
+      <p className="mt-2 text-slate-600">
+        First, name your company. You will be its owner, and you can add {brand.app.sections.map((s) => s.label.toLowerCase()).join(' and ')} next.
+      </p>
+      <Card className="mt-8 p-6">
+        <ActionForm action={createCompany} className="space-y-4">
+          <Field label="Company name">
+            <input name="name" required maxLength={120} defaultValue={defaultName} className={inputClass} placeholder="e.g. Maple Care Homes LLC" />
+          </Field>
+          <SubmitButton busy="Setting up…">Create my company</SubmitButton>
+        </ActionForm>
+      </Card>
+      <p className="mt-4 text-sm text-slate-500">
+        Were you invited by your employer? Open the invite link they sent you instead, and you will see your own documents.
+      </p>
     </div>
   );
 }

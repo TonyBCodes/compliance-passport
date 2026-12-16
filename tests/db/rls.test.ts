@@ -35,6 +35,8 @@ const TENANT_TABLES = [
   'notification_contacts',
   'reminder_deliveries',
   'document_access_log',
+  // Dashboard (20261218000000_dashboard_invites_and_self_view.sql)
+  'subject_invites',
 ] as const;
 
 // Fixed ids make failures easy to read.
@@ -98,6 +100,12 @@ async function seedCompany(userId: string, name: string): Promise<{ company: str
     `insert into evaluation_results (company_id, subject_id, requirement_id, status, credential_id, pack_id, pack_version, pack_hash, as_of)
      values ($1, $2, 'mi-afc.dcs.cpr', 'met', $3, 'us-mi-afc', '0.3.0-draft', $4, '2026-12-15')`,
     [company, person!.id, cred!.id, HASH],
+  );
+  // Dashboard: an invite link for the worker (only its fingerprint is stored).
+  await rows(
+    `insert into subject_invites (company_id, subject_id, code_hash, created_by, expires_at)
+     values ($1, $2, $3, $4, now() + interval '7 days')`,
+    [company, person!.id, (name.startsWith('Acme') ? 'c' : 'd').repeat(64), userId],
   );
   // Phase 2: a reminder contact (added by the owner through RLS)...
   const [contact] = await rows<{ id: string }>(

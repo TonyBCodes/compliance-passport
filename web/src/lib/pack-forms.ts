@@ -1,0 +1,87 @@
+/**
+ * pack-forms.ts — turns form fields into subject attributes, following the
+ * attribute list the rule pack declares (house rule 3: the pack says which
+ * attributes exist and what values they may take; this code only reads
+ * the form).
+ *
+ * Kept free of server and engine code (it uses only a type), so
+ * tests/pack-forms.test.ts can run it directly.
+ */
+
+/** One attribute as a rule pack declares it (same shape as the engine's AttributeDefinition). */
+export interface AttributeDef {
+  type: 'boolean' | 'text' | 'number' | 'date' | 'choice' | 'list';
+  description: string;
+  values?: string[];
+}
+
+/** The form field name used for an attribute, e.g. "attr:roles". */
+export function attrField(name: string): string {
+  return `attr:${name}`;
+}
+
+/**
+ * attributesFromForm — takes the pack's attribute definitions for a subject
+ * kind and the submitted form, returns the attributes object to save.
+ *
+ *   list    every ticked box whose value the pack allows
+ *   choice  the chosen value, if the pack allows it
+ *   boolean true when the box is ticked
+ *   number  the number typed, if it is one
+ *   date    a YYYY-MM-DD date
+ *   text    the text typed (trimmed, at most 200 characters)
+ *
+ * Values the pack does not allow are dropped, never saved. Empty answers
+ * are left out, so the engine treats them as unknown.
+ */
+export function attributesFromForm(defs: Record<string, AttributeDef>, form: FormData): Record<string, string | number | boolean | string[]> {
+  const out: Record<string, string | number | boolean | string[]> = {};
+  for (const [name, def] of Object.entries(defs)) {
+    const field = attrField(name);
+    switch (def.type) {
+      case 'list': {
+        const allowed = new Set(def.values ?? []);
+        out[name] = form
+          .getAll(field)
+          .map(String)
+          .filter((v) => allowed.has(v));
+        break;
+      }
+      case 'choice': {
+        const v = String(form.get(field) ?? '');
+        if (def.values?.includes(v)) out[name] = v;
+        break;
+      }
+      case 'boolean':
+        out[name] = form.get(field) === 'on';
+        break;
+      case 'number': {
+        const raw = String(form.get(field) ?? '').trim();
+        if (raw !== '' && Number.isFinite(Number(raw))) out[name] = Number(raw);
+        break;
+      }
+      case 'date': {
+        const v = String(form.get(field) ?? '');
+        if (/^\d{4}-\d{2}-\d{2}$/.test(v)) out[name] = v;
+        break;
+      }
+      case 'text': {
+        const v = String(form.get(field) ?? '').trim().slice(0, 200);
+        if (v) out[name] = v;
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * isIsoDateText — takes text, returns true for a real calendar date written
+ * YYYY-MM-DD (rejects things like 2026-02-30).
+ */
+export function isIsoDateText(v: string): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
+  if (!m) return false;
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  return d.getUTCFullYear() === Number(m[1]) && d.getUTCMonth() === Number(m[2]) - 1 && d.getUTCDate() === Number(m[3]);
+}
