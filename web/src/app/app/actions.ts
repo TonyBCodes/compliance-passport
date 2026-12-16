@@ -126,6 +126,43 @@ export async function createCompany(_prev: ActionState, form: FormData): Promise
   redirect('/app');
 }
 
+/**
+ * renameCompany — changes the active company's name (for example after a
+ * typo at sign-up, or when the business is renamed).
+ * Form fields: name. Returns a success message or a friendly error.
+ *
+ * WHO MAY DO THIS: owners only. That is the database's rule (the
+ * companies_update policy uses app.is_owner), so the check here only gives
+ * admins and viewers a clear message; row-level security is the real lock.
+ * Only the display name changes: the company's id, its data and everyone's
+ * access stay exactly as they were.
+ */
+export async function renameCompany(_prev: ActionState, form: FormData): Promise<ActionState> {
+  const session = await getSession();
+  const membership = await getActiveMembership(session);
+  if (!membership) return { error: 'Set up your company first.' };
+  if (membership.role !== 'owner') return { error: 'Only an owner can change the company name.' };
+
+  // Same 120-character limit as when the company was set up.
+  const name = text(form, 'name').slice(0, 120);
+  if (!name) return { error: 'Please enter your company name.' };
+  if (name === membership.company_name) return { message: 'That is already the company name.' };
+
+  // .select() asks for the changed row back, so we can tell "saved" from
+  // "row-level security quietly matched nothing".
+  const { data, error } = await session.supabase
+    .from('companies')
+    .update({ name })
+    .eq('id', membership.company_id)
+    .select('id');
+  if (error) return { error: friendly(error.message) };
+  if (!data || data.length === 0) return { error: 'You do not have permission to do that.' };
+
+  // The name shows in the header and on every page, so refresh them all.
+  revalidatePath('/app', 'layout');
+  return { message: 'Company name saved.' };
+}
+
 /** switchCompany — for people in several companies: remembers which one to show. Form field: company_id. */
 export async function switchCompany(form: FormData): Promise<void> {
   const session = await getSession();

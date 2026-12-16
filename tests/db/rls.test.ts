@@ -232,6 +232,29 @@ describe('row-level security: one company cannot see another', () => {
     expect(audit[0]!.n).toBe(0);
   });
 
+  it("only an owner can rename their company, and never another company", async () => {
+    // Acme's owner renames Acme: allowed (companies_update uses app.is_owner).
+    await asUser(USER_A);
+    const own = await db.query(`update companies set name = 'Acme Care Renamed (test)' where id = $1`, [companyA]);
+    expect(own.affectedRows).toBe(1);
+
+    // Acme's owner tries to rename Birch: row-level security matches nothing.
+    const other = await db.query(`update companies set name = 'Hacked' where id = $1`, [companyB]);
+    expect(other.affectedRows).toBe(0);
+
+    // Acme's viewer tries to rename Acme: also nothing.
+    await asUser(VIEWER_A);
+    const viewer = await db.query(`update companies set name = 'Viewer was here' where id = $1`, [companyA]);
+    expect(viewer.affectedRows).toBe(0);
+
+    // Check the names as the server would see them, then put Acme's back.
+    await asAdmin();
+    const names = await rows<{ id: string; name: string }>(`select id, name from companies order by name`);
+    expect(names.find((c) => c.id === companyA)!.name).toBe('Acme Care Renamed (test)');
+    expect(names.find((c) => c.id === companyB)!.name).toBe('Birch Homes (test)');
+    await rows(`update companies set name = 'Acme Care (test)' where id = $1`, [companyA]);
+  });
+
   it('a signed-out visitor sees nothing', async () => {
     await asAnon();
     await expect(rows(`select * from subjects`)).rejects.toThrow(/permission denied/);
