@@ -80,6 +80,20 @@ export default async function SubjectPage({ params }: { params: Promise<{ sectio
   const events = snapshot.events.filter((e) => e.subject_id === subject.id);
   const eventTypes = Object.entries(pack.events).filter(([, d]) => d.subject_kind === subject.kind);
   const credentials = snapshot.credentials.filter((c) => c.subject_id === subject.id);
+  // For each record on file, the last day the RULES count it for (the
+  // engine's valid_until on a requirement that record satisfies). This can
+  // differ from the end date typed on the record: e.g. a quarterly drill
+  // counts only to the end of its quarter, whatever end date was typed.
+  // Showing the typed date alone made an expired drill look current.
+  const countsUntil = new Map<string, string | null>();
+  for (const r of results) {
+    // Only results where the record was actually counted (met, ending soon
+    // or expired); a record still waiting for review has no end date yet.
+    const counted = r.status === 'met' || r.status === 'expiring_soon' || r.status === 'expired';
+    if (r.credential_id && counted && !countsUntil.has(r.credential_id)) {
+      countsUntil.set(r.credential_id, r.valid_until);
+    }
+  }
   const outgoing = Object.entries(pack.link_types).filter(([, d]) => d.from === subject.kind);
   const incoming = Object.entries(pack.link_types).filter(([, d]) => d.to === subject.kind);
   const isInviteKind = subject.kind === getBrand().app.inviteKind;
@@ -177,7 +191,15 @@ export default async function SubjectPage({ params }: { params: Promise<{ sectio
                       <p className="font-medium">{typeName.get(c.credential_type) ?? humanize(c.credential_type)}</p>
                       <p className="text-slate-500">
                         {c.issued_on ? `Done ${formatDate(c.issued_on)}` : 'No completion date'}
-                        {c.expires_on ? ` · ends ${formatDate(c.expires_on)}` : ''}
+                        {/* Prefer the date the rules use; fall back to the typed end date
+                            only when no requirement has counted this record. */}
+                        {countsUntil.has(c.id)
+                          ? countsUntil.get(c.id)
+                            ? ` · counts until ${formatDate(countsUntil.get(c.id)!)}`
+                            : ' · does not expire'
+                          : c.expires_on
+                            ? ` · ends ${formatDate(c.expires_on)}`
+                            : ''}
                         {c.issuer_name ? ` · ${c.issuer_name}` : ''}
                         {c.source_id ? ` · ${humanize(c.source_id)}` : ''}
                       </p>
@@ -219,7 +241,7 @@ export default async function SubjectPage({ params }: { params: Promise<{ sectio
                   <Field label="Completed or issued on">
                     <input type="date" name="issued_on" className={inputClass} />
                   </Field>
-                  <Field label="Ends on (if printed)" hint="Leave empty if it has no end date.">
+                  <Field label="Ends on (if printed)" hint="Only for cards or certificates with a printed end date. Leave empty for drills and other things the rules count per month, quarter or year: those count only for the period they were done in.">
                     <input type="date" name="expires_on" className={inputClass} />
                   </Field>
                   <div className="sm:col-span-2">

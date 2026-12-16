@@ -256,6 +256,21 @@ describe('Michigan AFC: a home', () => {
     expect(drills.valid_until).toBe('2026-12-31');
   });
 
+  // The owner's report, Dec 15 2026: a day-shift drill done May 1, 2026 was
+  // recorded with "ends Apr 30, 2027" typed in, and still showed expired.
+  // That is correct under R 400.619(8) (a drill counts only for its own
+  // quarter), so the engine must keep it expired AND say why in plain words.
+  it('keeps a last-quarter drill expired even with a later end date typed in, and explains why', () => {
+    const report = evaluate(pack, home([
+      credential('mi-afc.home.drill_day', { issued_on: '2026-05-01', expires_on: '2027-04-30', source_id: 'staff_file' }),
+    ]));
+    const day = resultFor(report, 'mi-afc.home.drill_day');
+    expect(day.status).toBe('expired');
+    expect(day.valid_until).toBe('2026-06-30'); // end of the quarter it was done in, not the typed date
+    expect(day.reasons.join(' ')).toMatch(/only for the calendar quarter it was done in \(done 2026-05-01\)/);
+    expect(day.reasons.join(' ')).toMatch(/end date typed on the record is not used/);
+  });
+
   it("uses the state's one-year term when a license shows no date", () => {
     const report = evaluate(pack, home([credential('mi-afc.home.license', { issued_on: '2026-03-01' })]));
     expect(resultFor(report, 'mi-afc.home.license').valid_until).toBe('2027-03-01');

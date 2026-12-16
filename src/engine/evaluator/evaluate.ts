@@ -254,6 +254,18 @@ function evaluateOne(
         result.status = 'met';
         result.reasons.push(`Met by credential ${chosen.cred.id}, good through ${chosen.validUntil}.`);
       }
+      // A "once each calendar quarter" style rule ignores any end date typed
+      // on the record: the proof only counts for the period it was done in.
+      // Say so, because people reasonably expect a printed or typed end date
+      // to count (an owner saw a drill marked "ends Apr 30, 2027" still show
+      // as expired, Dec 2026). The wording comes from the pack's own period.
+      if (req.validity.kind === 'calendar_period') {
+        result.reasons.push(
+          `This rule counts proof only for the calendar ${req.validity.period} it was done in` +
+            (chosen.cred.issued_on ? ` (done ${chosen.cred.issued_on})` : '') +
+            `, so a new one is needed every ${req.validity.period}. An end date typed on the record is not used.`,
+        );
+      }
     }
     return withDependencies(req, result, done);
   }
