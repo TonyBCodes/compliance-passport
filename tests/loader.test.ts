@@ -229,3 +229,53 @@ describe('home location fields and time_zone_by_value', () => {
     expect(problemsWith(data).length).toBeGreaterThan(0);
   });
 });
+
+// License details and "no duplicates" rules (owner's choice, Dec 16, 2026).
+describe('license details and unique_by', () => {
+  it('Michigan AFC homes have a LARA license number (optional), license type (required) and capacity', async () => {
+    const home = (await miAfc()).pack.subject_kinds.home!.attributes;
+    expect(home.facility_license_number?.required).toBe(false);
+    expect(home.license_type?.required).toBe(true);
+    expect(home.license_type?.values).toEqual([
+      'Family home (1-6)',
+      'Small group (1-6)',
+      'Medium group (7-12)',
+      'Large group (13-20)',
+      'Congregate (21+)',
+    ]);
+    expect(home.licensed_capacity?.type).toBe('number');
+    // The database refuses a field called just "license_number" (house rule 5 guard).
+    expect(home.license_number).toBeUndefined();
+  });
+
+  it('Michigan AFC: one home per address in a company, one home per license number anywhere', async () => {
+    const rules = (await miAfc()).pack.subject_kinds.home!.unique_by;
+    expect(rules.map((r) => [r.id, r.attributes, r.across, r.normalize])).toEqual([
+      ['address', ['street_address', 'zip_code'], 'company', 'address'],
+      ['facility_license', ['facility_license_number'], 'all_companies', 'code'],
+    ]);
+  });
+
+  it('defaults to no rules and "text" tidying', async () => {
+    expect((await miAfc()).pack.subject_kinds.person!.unique_by).toEqual([]);
+    const data = miniPack();
+    data.subject_kinds.shop.unique_by = [{ id: 'name', description: 'd', attributes: ['hazardous'], across: 'company', message: 'm' }];
+    const loaded = loadRulePack(toYaml(data));
+    expect(loaded.pack.subject_kinds.shop!.unique_by[0]!.normalize).toBe('text');
+  });
+
+  it('rejects a rule naming an attribute the kind does not have', () => {
+    const data = miniPack();
+    data.subject_kinds.shop.unique_by = [{ id: 'addr', description: 'd', attributes: ['street'], across: 'company', message: 'm' }];
+    expect(problemsWith(data).join(' ')).toMatch(/unique_by "addr": names unknown attribute "street"/);
+  });
+
+  it('rejects two rules with the same id, and an unknown "across"', () => {
+    const data = miniPack();
+    const rule = { id: 'x', description: 'd', attributes: ['hazardous'], across: 'company', message: 'm' };
+    data.subject_kinds.shop.unique_by = [rule, rule];
+    expect(problemsWith(data).join(' ')).toMatch(/the id is used twice/);
+    data.subject_kinds.shop.unique_by = [{ ...rule, across: 'planet' }];
+    expect(problemsWith(data).length).toBeGreaterThan(0);
+  });
+});

@@ -11,7 +11,10 @@ import { documentSetup } from '@/lib/server/documents';
 import { ActionForm } from '@/components/app/ActionForm';
 import { SubmitButton } from '@/components/app/SubmitButton';
 import { Card, CardHeader, EmptyState, inputClass, Notice, PageHeader } from '@/components/app/ui';
-import { addContact, removeContact, renameCompany, switchCompany } from '../actions';
+import { getBrand } from '@/config/brand';
+import { COMPANY_DETAIL_COLUMNS, type CompanyDetails } from '@/lib/company-details';
+import { CompanyDetailsFields } from '@/components/app/CompanyDetailsFields';
+import { addContact, removeContact, renameCompany, saveCompanyDetails, switchCompany } from '../actions';
 
 /** SettingsPage — takes nothing, returns the settings page for the active company. */
 export default async function SettingsPage() {
@@ -22,10 +25,14 @@ export default async function SettingsPage() {
   const chosen = await companyPack(session, membership.company_id);
   const setup = documentSetup();
 
-  const [members, contacts] = await Promise.all([
+  const [members, contacts, detailsRow] = await Promise.all([
     session.supabase.from('company_members').select('user_id, role, created_at').eq('company_id', membership.company_id).order('created_at'),
     session.supabase.from('notification_contacts').select('id, address, channel').eq('company_id', membership.company_id).is('subject_id', null),
+    // The optional company details (legal name, phone, mailing address...).
+    session.supabase.from('companies').select(COMPANY_DETAIL_COLUMNS).eq('id', membership.company_id).maybeSingle(),
   ]);
+  const details = (detailsRow.data ?? {}) as Partial<CompanyDetails>;
+  const locationsLabel = getBrand().app.sections[0]?.label.toLowerCase() ?? 'locations';
 
   return (
     <>
@@ -53,6 +60,30 @@ export default async function SettingsPage() {
                 {membership.company_name}
                 <span className="block text-xs text-slate-500">Only an owner can change the company name.</span>
               </p>
+            )}
+          </div>
+        </Card>
+
+        <Card>
+          <CardHeader title="Company details" description="Optional. Owners can change these." />
+          <div className="p-5 text-sm">
+            {isOwner ? (
+              <ActionForm action={saveCompanyDetails} className="space-y-4">
+                <CompanyDetailsFields values={details} locationsLabel={locationsLabel} />
+                <SubmitButton variant="quiet">Save details</SubmitButton>
+              </ActionForm>
+            ) : (
+              <div className="space-y-1 text-slate-700">
+                <p>Legal name: {details.legal_name ?? '—'}</p>
+                <p>Phone: {details.phone ?? '—'}</p>
+                <p>
+                  Mailing address:{' '}
+                  {[details.mailing_street, details.mailing_city, details.mailing_region, details.mailing_postal_code].filter(Boolean).join(', ') || '—'}
+                </p>
+                <p>
+                  About how many {locationsLabel}: {details.approx_location_count ?? '—'}
+                </p>
+              </div>
             )}
           </div>
         </Card>

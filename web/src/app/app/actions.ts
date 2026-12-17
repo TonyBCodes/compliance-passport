@@ -34,6 +34,8 @@ import { getBrand } from '@/config/brand';
 import { companyPack } from '@/lib/data/compliance';
 import { ACTIVE_COMPANY_COOKIE, canEdit, getActiveMembership, getSession, type Membership, type Session } from '@/lib/data/workspace';
 import { attributesFromForm, isIsoDateText, requiredProblems, timeZoneFor, type LinkTypeDef } from '@/lib/pack-forms';
+import { companyDetailsFromForm } from '@/lib/company-details';
+import { duplicateMessage, uniqueKeysFor, type UniqueKey } from '@/lib/unique-keys';
 import { documentServices, documentSetup, ReviewRepository } from '@/lib/server/documents';
 import { emailSender } from '@/lib/server/email';
 import type { ActionState } from './action-state';
@@ -67,20 +69,50 @@ async function editor(): Promise<{ session: Session; membership: Membership; pac
 
 /**
  * loadSubject — takes the session, the active company and a subject id,
- * returns the subject's kind and time zone, or null if the person cannot
+ * returns the subject's kind, time zone, name, answers (attributes) and
+ * archived time, or null if the person cannot
  * see it in this company (row-level security hides other companies).
  */
 async function loadSubject(session: Session, companyId: string, subjectId: string) {
   const { data } = await session.supabase
     .from('subjects')
-    .select('id, kind, time_zone, display_name, archived_at')
+    .select('id, kind, time_zone, display_name, attributes, archived_at')
     .eq('company_id', companyId)
     .eq('id', subjectId)
     .maybeSingle();
-  return data as { id: string; kind: string; time_zone: string; display_name: string; archived_at: string | null } | null;
+  return data as {
+    id: string;
+    kind: string;
+    time_zone: string;
+    display_name: string;
+    attributes: Record<string, unknown>;
+    archived_at: string | null;
+  } | null;
 }
 
 /** sectionPath — takes a subject kind, returns its dashboard address (e.g. /app/staff). */
+/**
+ * setKeys — saves a record's duplicate-check fingerprints (see
+ * lib/unique-keys.ts and the set_subject_keys database function).
+ *
+ * Takes the session, the pack, the record's kind and id, and the
+ * fingerprints to keep (an empty list removes them all). Returns null when
+ * saved, or the pack's plain-English message when another record already
+ * has the same details (e.g. "Another current home in your company already
+ * has this street address..."), or a general error.
+ */
+async function setKeys(session: Session, pack: LoadedPack, kind: string, subjectId: string, keys: UniqueKey[]): Promise<string | null> {
+  const { error } = await session.supabase.rpc('set_subject_keys', { p_subject_id: subjectId, p_keys: keys });
+  if (!error) return null;
+  const rules = pack.pack.subject_kinds[kind]?.unique_by ?? [];
+  return duplicateMessage(error.message, pack.pack.pack.id, kind, rules) ?? friendly(error.message);
+}
+
+/** keysFor — the fingerprints a record with these answers should have. */
+function keysFor(pack: LoadedPack, kind: string, attributes: Record<string, unknown>): UniqueKey[] {
+  return uniqueKeysFor(pack.pack.pack.id, kind, pack.pack.subject_kinds[kind]?.unique_by ?? [], attributes);
+}
+
 function sectionPath(kind: string): string {
   const s = getBrand().app.sections.find((x) => x.kind === kind);
   return s ? `/app/${s.path}` : '/app';
@@ -188,7 +220,10 @@ function friendly(message: string): string {
 /**
  * createCompany — sets up a new company with the signed-in person as owner
  * and turns on the brand's rule pack (e.g. Michigan AFC).
- * Form fields: name. On success, goes to /app.
+ * Form fields: name, plus the optional details (legal_name, phone,
+ * mailing_street, mailing_city, mailing_region, mailing_postal_code,
+ * approx_location_count). On success, goes to /app, which asks for the
+ * first home next.
  */
 export async function createCompany(_prev: ActionState, form: FormData): Promise<ActionState> {
   const session = await getSession();
@@ -203,6 +238,11 @@ export async function createCompany(_prev: ActionState, form: FormData): Promise
     .from('company_rule_packs')
     .insert({ company_id: companyId, pack_id: getBrand().app.rulePackId });
   if (packError) return { error: friendly(packError.message) };
+
+  // The optional details. The new owner may update their own company
+  // (companies_update policy). A failure here is not worth losing the
+  // sign-up over: the details can be added later in Settings.
+  await session.supabase.from('companies').update(companyDetailsFromForm(form)).eq('id', companyId);
 
   (await cookies()).set(ACTIVE_COMPANY_COOKIE, String(companyId), { httpOnly: true, sameSite: 'lax', secure: true, path: '/' });
   redirect('/app');
@@ -243,6 +283,28 @@ export async function renameCompany(_prev: ActionState, form: FormData): Promise
   // The name shows in the header and on every page, so refresh them all.
   revalidatePath('/app', 'layout');
   return { message: 'Company name saved.' };
+}
+
+/**
+ * saveCompanyDetails — saves the active company's optional details (legal
+ * name, phone, mailing address, rough number of homes) from Settings.
+ * Owners only, like renaming (the database's companies_update policy is
+ * the real lock). Blank boxes clear that detail.
+ */
+export async function saveCompanyDetails(_prev: ActionState, form: FormData): Promise<ActionState> {
+  const session = await getSession();
+  const membership = await getActiveMembership(session);
+  if (!membership) return { error: 'Set up your company first.' };
+  if (membership.role !== 'owner') return { error: 'Only an owner can change the company details.' };
+  const { data, error } = await session.supabase
+    .from('companies')
+    .update(companyDetailsFromForm(form))
+    .eq('id', membership.company_id)
+    .select('id');
+  if (error) return { error: friendly(error.message) };
+  if (!data || data.length === 0) return { error: 'You do not have permission to do that.' };
+  revalidatePath('/app/settings');
+  return { message: 'Company details saved.' };
 }
 
 /** switchCompany — for people in several companies: remembers which one to show. Form field: company_id. */
@@ -307,6 +369,15 @@ export async function addSubject(_prev: ActionState, form: FormData): Promise<Ac
     .select('id')
     .single();
   if (error || !created) return { error: friendly(error?.message ?? '') };
+
+  // No duplicates (the pack's unique_by rules, e.g. one home per address).
+  // The database is the referee, so two people saving at once cannot both
+  // win. If this record clashes, remove it again so nothing half-made stays.
+  const dupError = await setKeys(session, pack, kind, created.id, keysFor(pack, kind, attributes));
+  if (dupError) {
+    await session.supabase.from('subjects').delete().eq('id', created.id);
+    return { error: dupError };
+  }
 
   if (own.email) {
     const emailError = await saveOwnEmail(session, membership.company_id, created.id, own.email, pack.pack.pack.time_zone);
@@ -453,6 +524,14 @@ export async function updateSubject(_prev: ActionState, form: FormData): Promise
   const own = isPerson && form.has('own_email') ? ownEmailFromForm(form) : null;
   if (own && 'error' in own) return own;
 
+  // No duplicates: save the new fingerprints FIRST, so a clash stops the
+  // save before anything changes. Archived records keep none (a closed
+  // home must not block a new owner), so only current ones are checked.
+  if (!subject.archived_at) {
+    const dupError = await setKeys(session, pack, subject.kind, subject.id, keysFor(pack, subject.kind, attributes));
+    if (dupError) return { error: dupError };
+  }
+
   // If an answer decides the time zone (e.g. a home's county), keep the
   // record's zone in step with it; otherwise leave the zone alone.
   const zone = timeZoneFor(kindDef.attributes, attributes, pack.pack.pack.time_zone);
@@ -460,7 +539,11 @@ export async function updateSubject(_prev: ActionState, form: FormData): Promise
     .from('subjects')
     .update({ display_name: name, attributes, ...(zone ? { time_zone: zone } : {}) })
     .eq('id', subject.id);
-  if (error) return { error: friendly(error.message) };
+  if (error) {
+    // Put the old fingerprints back so they match the unchanged record.
+    if (!subject.archived_at) await setKeys(session, pack, subject.kind, subject.id, keysFor(pack, subject.kind, subject.attributes));
+    return { error: friendly(error.message) };
+  }
 
   const linkError = await saveLinks(session, membership.company_id, pack, subject.kind, subject.id, form);
   if (linkError) return { error: linkError };
@@ -475,21 +558,37 @@ export async function updateSubject(_prev: ActionState, form: FormData): Promise
 }
 
 /**
- * setArchived — archives a record (left, closed) or brings it back.
+ * setArchived — archives a record (left, closed, sold) or brings it back.
  * Archived records keep their history for audits, drop out of lists, and
  * their linked worker loses access. Form fields: subject_id, archive ("1" or "0").
+ * Returns an error message, or nothing when done.
+ *
+ * Duplicate checks: archiving removes the record's fingerprints, so a
+ * closed or sold home no longer blocks anyone from adding it. Restoring
+ * puts them back first, and refuses if another current record now has the
+ * same details (the pack's message says which).
  */
-export async function setArchived(form: FormData): Promise<void> {
+export async function setArchived(_prev: ActionState, form: FormData): Promise<ActionState> {
   const ctx = await editor();
-  if ('error' in ctx) return;
-  const { session, membership } = ctx;
+  if ('error' in ctx) return ctx;
+  const { session, membership, pack } = ctx;
   const subject = await loadSubject(session, membership.company_id, text(form, 'subject_id'));
-  if (!subject) return;
-  await session.supabase
+  if (!subject) return { error: 'Record not found.' };
+  const archive = text(form, 'archive') === '1';
+
+  if (!archive) {
+    const dupError = await setKeys(session, pack, subject.kind, subject.id, keysFor(pack, subject.kind, subject.attributes));
+    if (dupError) return { error: `This record can't be restored. ${dupError}` };
+  }
+  const { error } = await session.supabase
     .from('subjects')
-    .update({ archived_at: text(form, 'archive') === '1' ? new Date().toISOString() : null })
+    .update({ archived_at: archive ? new Date().toISOString() : null })
     .eq('id', subject.id);
+  if (error) return { error: friendly(error.message) };
+  if (archive) await setKeys(session, pack, subject.kind, subject.id, []);
+
   revalidatePath('/app', 'layout');
+  return {};
 }
 
 // ---------------------------------------------------------------------------

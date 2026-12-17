@@ -37,6 +37,8 @@ const TENANT_TABLES = [
   'document_access_log',
   // Dashboard (20261218000000_dashboard_invites_and_self_view.sql)
   'subject_invites',
+  // Duplicate checks (20261221000000_company_details_and_duplicate_keys.sql)
+  'subject_unique_keys',
 ] as const;
 
 // Fixed ids make failures easy to read.
@@ -107,6 +109,11 @@ async function seedCompany(userId: string, name: string): Promise<{ company: str
      values ($1, $2, $3, $4, now() + interval '7 days')`,
     [company, person!.id, (name.startsWith('Acme') ? 'c' : 'd').repeat(64), userId],
   );
+  // Duplicate checks: a fingerprint of the worker's record (made-up hash).
+  await rows(`select public.set_subject_keys($1, $2::jsonb)`, [
+    person!.id,
+    JSON.stringify([{ key_name: 'test:person:x', scope: 'company', value_hash: (name.startsWith('Acme') ? 'e' : 'f').repeat(64) }]),
+  ]);
   // Phase 2: a reminder contact (added by the owner through RLS)...
   const [contact] = await rows<{ id: string }>(
     `insert into notification_contacts (company_id, channel, address) values ($1, 'email', 'office@example.com') returning id`,
