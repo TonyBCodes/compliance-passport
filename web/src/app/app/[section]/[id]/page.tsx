@@ -481,12 +481,14 @@ export default async function SubjectPage({ params }: { params: Promise<{ sectio
           </Card>
 
           {canEdit(membership.role) ? (
-            <form action={setArchived}>
+            // ActionForm (not a plain form) so a refusal shows, e.g. when a
+            // restored home's address now belongs to another current home.
+            <ActionForm action={setArchived}>
               <input type="hidden" name="subject_id" value={subject.id} />
               <input type="hidden" name="archive" value={subject.archived_at ? '0' : '1'} />
               <button className={subject.archived_at ? buttonClass.quiet : buttonClass.danger}>{subject.archived_at ? 'Restore this record' : `Archive this ${section.singular.toLowerCase()}`}</button>
               {!subject.archived_at ? <p className="mt-2 text-xs text-slate-500">Archived records keep their history for inspections. Record a last-day date first for staff who left.</p> : null}
-            </form>
+            </ActionForm>
           ) : null}
         </div>
       </div>

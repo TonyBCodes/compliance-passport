@@ -31,6 +31,7 @@ import { StatusBadge } from '@/components/app/StatusBadge';
 import { ActionForm } from '@/components/app/ActionForm';
 import { SubmitButton } from '@/components/app/SubmitButton';
 import { AttributeInputs } from '@/components/app/AttributeInputs';
+import { CompanyDetailsFields } from '@/components/app/CompanyDetailsFields';
 import { addSubject, createCompany } from './actions';
 
 /** How far ahead "Coming up" looks, in days. */
@@ -272,9 +273,12 @@ function CompanySetup({ defaultName }: { defaultName: string }) {
       </p>
       <Card className="mt-8 p-6">
         <ActionForm action={createCompany} className="space-y-4">
-          <Field label="Company name">
-            <input name="name" required maxLength={120} defaultValue={defaultName} className={inputClass} placeholder="e.g. Maple Care Homes LLC" />
+          <Field label="Company name" hint="The name people know you by.">
+            <input name="name" required maxLength={120} defaultValue={defaultName} className={inputClass} placeholder="e.g. Maple Care Homes" />
           </Field>
+          {/* Optional extras (legal name, phone, mailing address, rough
+              number of homes); they can also be filled in later in Settings. */}
+          <CompanyDetailsFields locationsLabel={brand.app.sections[0]?.label.toLowerCase() ?? 'locations'} />
           <SubmitButton busy="Setting up…">Create my company</SubmitButton>
         </ActionForm>
       </Card>

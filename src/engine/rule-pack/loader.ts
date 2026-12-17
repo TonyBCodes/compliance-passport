@@ -168,6 +168,20 @@ function crossCheck(pack: RulePack): string[] {
     }
   }
 
+  // unique_by: ids must not repeat within a kind, and every attribute a
+  // rule names must be declared on that kind.
+  for (const [kindId, kind] of Object.entries(kinds)) {
+    const seen = new Set<string>();
+    for (const rule of kind.unique_by) {
+      const at = `subject kind "${kindId}" unique_by "${rule.id}"`;
+      if (seen.has(rule.id)) problems.push(`${at}: the id is used twice`);
+      seen.add(rule.id);
+      for (const attr of rule.attributes) {
+        if (!kind.attributes[attr]) problems.push(`${at}: names unknown attribute "${attr}"`);
+      }
+    }
+  }
+
   for (const [linkId, link] of Object.entries(pack.link_types)) {
     if (!kinds[link.from]) problems.push(`link type "${linkId}" starts from unknown subject kind "${link.from}"`);
     if (!kinds[link.to]) problems.push(`link type "${linkId}" points to unknown subject kind "${link.to}"`);

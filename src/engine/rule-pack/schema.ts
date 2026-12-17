@@ -326,9 +326,40 @@ const attributeSchema = z.strictObject({
 });
 export type AttributeDefinition = z.infer<typeof attributeSchema>;
 
+/**
+ * One "no duplicates" rule for a subject kind: which answers make two
+ * records the same thing. For example a home's street address + ZIP code
+ * (no two current homes in one company may share them), or its state
+ * license number (no two current homes in ANY company may share it).
+ *
+ * This is a data-entry rule (like "required"), not a compliance rule: it
+ * never changes a status. The app enforces it with a fingerprint table in
+ * the database (migration 20261221000000).
+ */
+const uniqueRuleSchema = z.strictObject({
+  // Permanent id, part of the stored key name: never rename one.
+  id,
+  description: z.string(),
+  // The attributes that together must not repeat. A record with any of
+  // them blank is not checked by this rule.
+  attributes: z.array(id).min(1),
+  // company: unique within one company. all_companies: unique everywhere.
+  across: z.enum(['company', 'all_companies']),
+  // How answers are tidied before comparing:
+  //   text    lower case, punctuation and extra spaces dropped
+  //   address like text, plus common street words shortened the way the
+  //           US Postal Service does ("Street" -> "st", "North" -> "n")
+  //   code    letters and digits only, upper case ("al-63 0012" -> "AL630012")
+  normalize: z.enum(['text', 'address', 'code']).default('text'),
+  // What the person sees when they hit this rule, in plain English.
+  message: z.string(),
+});
+export type UniqueRule = z.infer<typeof uniqueRuleSchema>;
+
 const subjectKindSchema = z.strictObject({
   description: z.string(),
   attributes: z.record(id, attributeSchema).default({}),
+  unique_by: z.array(uniqueRuleSchema).default([]),
 });
 
 /** Something that happens to a subject on a date (hire, application...). */

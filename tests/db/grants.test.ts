@@ -31,6 +31,7 @@ const EXPECTED_AUTHENTICATED: Record<string, string> = {
   subject_invites: 'DELETE,INSERT,SELECT',
   subject_events: 'DELETE,INSERT,SELECT,UPDATE',
   subject_links: 'DELETE,INSERT,SELECT,UPDATE',
+  subject_unique_keys: 'DELETE,INSERT,SELECT',
   subjects: 'DELETE,INSERT,SELECT,UPDATE',
 };
 
