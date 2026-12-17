@@ -29,6 +29,7 @@ import { approveUpload, checkReviewedValues, rejectUpload, ReviewError } from '@
 import { processUpload } from '@engine-src/documents/pipeline';
 import { candidatesFor } from '@engine-src/extraction/candidates';
 import { composeInviteEmail } from '@engine-src/invites/invite-email';
+import { composeTeamInviteEmail, type TeamRole } from '@engine-src/invites/team-invite-email';
 import type { LoadedPack } from '@engine/index';
 import { getBrand } from '@/config/brand';
 import { companyPack } from '@/lib/data/compliance';
@@ -48,6 +49,7 @@ import { duplicateMessage, uniqueKeysFor, type UniqueKey } from '@/lib/unique-ke
 import { documentServices, documentSetup, ReviewRepository } from '@/lib/server/documents';
 import { emailSender } from '@/lib/server/email';
 import { sendContactConfirmation } from '@/lib/server/reminders';
+import { TEAM_INVITE_COOKIE } from '@/lib/invite';
 import type { ActionState } from './action-state';
 
 /** How long an invite link works. */
@@ -226,6 +228,8 @@ function friendly(message: string): string {
   // its own plain-English reason after "invite_limit: ".
   const limit = /invite_limit: (.+)$/.exec(message);
   if (limit) return limit[1]!.charAt(0).toUpperCase() + limit[1]!.slice(1) + '.';
+  // create_company refuses someone already in a company (20261224000000).
+  if (/already_member/.test(message)) return 'You already belong to a company. Ask its owner to invite others instead.';
   if (/row-level security|permission/i.test(message)) return 'You do not have permission to do that.';
   if (/duplicate key/i.test(message)) return 'That is already recorded.';
   return 'Something went wrong saving that. Please try again.';
@@ -245,6 +249,16 @@ function friendly(message: string): string {
  */
 export async function createCompany(_prev: ActionState, form: FormData): Promise<ActionState> {
   const session = await getSession();
+  // Someone already in a company (any role), or linked to their own staff
+  // record, never gets the setup form; this refuses a hand-made request
+  // too. The database's create_company has the same rule for members
+  // (migration 20261224000000), so this check is for a clear message.
+  if (session.memberships.length > 0) {
+    return { error: 'You already belong to a company. Ask its owner to invite others from Settings instead of making a second company.' };
+  }
+  if (session.selfLinks.length > 0) {
+    return { error: 'Your login is linked to your own staff record. To manage a company, ask its owner to invite you from Settings.' };
+  }
   const name = text(form, 'name').slice(0, 120);
   if (!name) return { error: 'Please enter your company name.' };
 
@@ -894,6 +908,178 @@ export async function cancelInvite(form: FormData): Promise<void> {
   if ('error' in ctx) return;
   await ctx.session.supabase.from('subject_invites').delete().eq('company_id', ctx.membership.company_id).eq('id', text(form, 'invite_id')).is('claimed_at', null);
   revalidatePath('/app', 'layout');
+}
+
+// ---------------------------------------------------------------------------
+// Team invites: owners add admins and viewers (migration 20261224000000)
+// ---------------------------------------------------------------------------
+
+/**
+ * owner — takes nothing, returns the session and active company for an
+ * OWNER of that company, or an error message for anyone else. Managing who
+ * is in the company is owners only, the same rule as the database
+ * (company_invites policies, company_members update/delete policies).
+ */
+async function owner(): Promise<{ session: Session; membership: Membership } | { error: string }> {
+  const session = await getSession();
+  const membership = await getActiveMembership(session);
+  if (!membership) return { error: 'Set up your company first.' };
+  if (membership.role !== 'owner') return { error: 'Only an owner can manage who has access.' };
+  return { session, membership };
+}
+
+/** teamRoleFromForm — takes the form, returns 'admin' or 'viewer' from its "role" field, or null for anything else. */
+function teamRoleFromForm(form: FormData): TeamRole | null {
+  const role = text(form, 'role');
+  return role === 'admin' || role === 'viewer' ? role : null;
+}
+
+/**
+ * createTeamInvite — an owner invites someone into the company as an admin
+ * or a viewer. They must open the link and log in (or sign up) with the
+ * same email address to join: the database checks that when they accept.
+ *
+ * Form fields: email, role ('admin' | 'viewer'), deliver ('email' | 'link',
+ * set by whichever button was pressed).
+ * Returns { message } when emailed, or { link, message } to copy.
+ *
+ * TWO WAYS TO DELIVER IT (the owner wants both, same as staff invites)
+ *   "email"  we email the link to the address typed. If emailing is not
+ *            switched on, or the send fails, the link is shown to copy.
+ *   "link"   the link is shown once, with a Copy button, to send any way
+ *            (text, chat). It still only works for the typed address.
+ *
+ * Older unaccepted invites for the same address are cancelled first, so
+ * there is only ever one live link per person.
+ */
+export async function createTeamInvite(_prev: ActionState, form: FormData): Promise<ActionState> {
+  const ctx = await owner();
+  if ('error' in ctx) return ctx;
+  const { session, membership } = ctx;
+
+  const email = text(form, 'email').toLowerCase().slice(0, 254);
+  if (!EMAIL_SHAPE.test(email)) return { error: 'Please enter the person’s email address.' };
+  const role = teamRoleFromForm(form);
+  if (!role) return { error: 'Please choose admin or viewer.' };
+  if (email === session.email.toLowerCase()) return { error: 'That is your own email. You are already in this company.' };
+
+  // Already a member? Say so instead of sending a pointless invite.
+  const { data: team } = await session.supabase.rpc('list_company_members', { p_company: membership.company_id });
+  const existing = ((team ?? []) as { email: string | null; role: string }[]).find((m) => (m.email ?? '').toLowerCase() === email);
+  if (existing) return { error: `${email} is already in this company as ${existing.role === 'admin' ? 'an admin' : `a ${existing.role}`}.` };
+
+  // One live invite per address: cancel any older unaccepted one.
+  await session.supabase
+    .from('company_invites')
+    .delete()
+    .eq('company_id', membership.company_id)
+    .eq('email', email)
+    .is('accepted_at', null);
+
+  const code = randomBytes(24).toString('base64url');
+  const { data: invite, error } = await session.supabase
+    .from('company_invites')
+    .insert({
+      company_id: membership.company_id,
+      email,
+      role,
+      code_hash: createHash('sha256').update(code, 'utf8').digest('hex'),
+      created_by: session.userId,
+      expires_at: new Date(Date.now() + INVITE_DAYS * 24 * 60 * 60 * 1000).toISOString(),
+    })
+    .select('id')
+    .single();
+  if (error || !invite) return { error: friendly(error?.message ?? '') };
+  revalidatePath('/app/settings');
+
+  const link = `${await siteUrl()}/join/team?code=${code}`;
+  const roleWord = role === 'admin' ? 'an admin' : 'a viewer';
+  const copyMessage = `Copy this link and send it to ${email}. They must log in or sign up with that address to join as ${roleWord}. It works once, for ${INVITE_DAYS} days.`;
+  if (text(form, 'deliver') !== 'email') return { link, message: copyMessage };
+
+  const sender = emailSender();
+  if (!sender) return { link, message: `Emailing is not switched on yet. ${copyMessage}` };
+  const content = composeTeamInviteEmail({
+    companyName: membership.company_name,
+    role,
+    email,
+    link,
+    validDays: INVITE_DAYS,
+    brand: getBrand().name,
+  });
+  try {
+    // The invite's id is the idempotency key: a retried request can never
+    // deliver the same invite twice.
+    await sender.send({ to: email, ...content, idempotencyKey: `team-invite-${invite.id}` });
+  } catch {
+    // Never show provider details or the key; the link still works.
+    return { link, message: `The email could not be sent just now. ${copyMessage}` };
+  }
+  return { message: `Invite emailed to ${email} to join as ${roleWord}. The link works once, for ${INVITE_DAYS} days.` };
+}
+
+/** cancelTeamInvite — an owner deletes an unaccepted team invite. Form fields: invite_id. */
+export async function cancelTeamInvite(form: FormData): Promise<void> {
+  const ctx = await owner();
+  if ('error' in ctx) return;
+  await ctx.session.supabase
+    .from('company_invites')
+    .delete()
+    .eq('company_id', ctx.membership.company_id)
+    .eq('id', text(form, 'invite_id'))
+    .is('accepted_at', null);
+  revalidatePath('/app/settings');
+}
+
+/**
+ * changeMemberRole — an owner switches a member between admin and viewer.
+ * Form fields: user_id, role. Returns a message or an error.
+ * The database refuses changing an owner or making anyone an owner
+ * (app.guard_member_change), so only admin <-> viewer is offered.
+ */
+export async function changeMemberRole(_prev: ActionState, form: FormData): Promise<ActionState> {
+  const ctx = await owner();
+  if ('error' in ctx) return ctx;
+  const role = teamRoleFromForm(form);
+  if (!role) return { error: 'Please choose admin or viewer.' };
+  const { data, error } = await ctx.session.supabase
+    .from('company_members')
+    .update({ role })
+    .eq('company_id', ctx.membership.company_id)
+    .eq('user_id', text(form, 'user_id'))
+    .neq('role', 'owner')
+    .select('user_id');
+  if (error) return { error: friendly(error.message) };
+  if (!data || data.length === 0) return { error: 'That person could not be changed.' };
+  revalidatePath('/app/settings');
+  return { message: `Changed to ${role}.` };
+}
+
+/**
+ * removeMember — an owner takes away a member's access to the company.
+ * Form fields: user_id. Their login is not deleted; it just no longer
+ * sees this company. Owners cannot be removed here (the database refuses).
+ */
+export async function removeMember(form: FormData): Promise<void> {
+  const ctx = await owner();
+  if ('error' in ctx) return;
+  await ctx.session.supabase
+    .from('company_members')
+    .delete()
+    .eq('company_id', ctx.membership.company_id)
+    .eq('user_id', text(form, 'user_id'))
+    .neq('role', 'owner');
+  revalidatePath('/app/settings');
+}
+
+/**
+ * forgetTeamInvite — removes a saved team invite code from this browser.
+ * Used on the "this invite was sent to a different email" note, for
+ * someone who does not want to switch logins.
+ */
+export async function forgetTeamInvite(): Promise<void> {
+  (await cookies()).set(TEAM_INVITE_COOKIE, '', { httpOnly: true, secure: true, sameSite: 'lax', path: '/', maxAge: 0 });
+  redirect('/app');
 }
 
 // ---------------------------------------------------------------------------

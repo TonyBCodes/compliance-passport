@@ -28,3 +28,15 @@ export const INVITE_COOKIE_SECONDS = 24 * 60 * 60;
 export function looksLikeInviteCode(code: string | null | undefined): code is string {
   return typeof code === 'string' && /^[A-Za-z0-9_-]{20,200}$/.test(code);
 }
+
+/**
+ * TEAM INVITES (admins and viewers)
+ *   The same idea for office staff an owner invites into the company:
+ *   https://docredi.com/join/team?code=<random code>
+ *   /join/team keeps the code in its own cookie (TEAM_INVITE_COOKIE), so a
+ *   worker invite and a team invite opened in the same browser never mix
+ *   up. Once signed in, /join/team/finish hands the code to the database
+ *   (accept_company_invite), which also checks the login's email is the
+ *   one the owner invited.
+ */
+export const TEAM_INVITE_COOKIE = 'docredi_team_invite';
