@@ -16,11 +16,11 @@
  *   2. A worker who is only linked to their own record: sends them to
  *      /app/me ("My documents").
  *   3. Someone with neither: the one-step company setup.
- * A worker who just opened an invite link (and then signed up) is sent to
- * /join/finish first, which links their account. Someone who opened a TEAM
- * invite link (an owner invited them as admin or viewer) is sent to
- * /join/team/finish, which adds them to the company; they come back here
- * with ?joined=1, or with ?team_invite=wrong_email|invalid and a note.
+ * Anyone with an invite link saved in this browser (staff or team) is sent
+ * to /join/confirm first, which shows who is logged in and who the invite
+ * is for, and lets them accept it or switch accounts. A team invite comes
+ * back here with ?joined=1, or with ?team_invite=invalid and a note (a
+ * wrong-email attempt goes back to /join/confirm instead).
  */
 import Link from 'next/link';
 import { cookies } from 'next/headers';
@@ -88,11 +88,13 @@ export default async function AppHome({ searchParams }: { searchParams: Promise<
   const query = await searchParams;
   const askAgain = query.step === 'me';
   const jar = await cookies();
-  // Just signed up from an invite link? Finish linking the account first.
-  if (jar.get(INVITE_COOKIE)) redirect('/join/finish');
-  // Same for a team invite. Not when we just came back from trying it
-  // (?team_invite=...), or a wrong-email cookie would bounce forever.
-  if (jar.get(TEAM_INVITE_COOKIE) && !query.team_invite) redirect('/join/team/finish');
+  // An invite link is saved in this browser (e.g. they just signed up from
+  // it)? Show the "check this first" page, which says who is logged in and
+  // who the invite is for, before anything is accepted (owner's report,
+  // Dec 16, 2026: an already-open login was used by accident).
+  if (jar.get(INVITE_COOKIE)) redirect('/join/confirm?kind=staff');
+  // Not when we just came back from trying a team invite (?team_invite=...).
+  if (jar.get(TEAM_INVITE_COOKIE) && !query.team_invite) redirect('/join/confirm?kind=team');
 
   const session = await getSession();
   const membership = await getActiveMembership(session);

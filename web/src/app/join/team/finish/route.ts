@@ -8,9 +8,10 @@
  *
  * WHERE THEY END UP
  *   joined           -> /app?joined=1, inside the company they joined
- *   wrong email      -> /app?team_invite=wrong_email; the code cookie is
- *                       KEPT, because the invite is still good for the
- *                       right login (they can log out and back in with it)
+ *   wrong email      -> /join/confirm?kind=team&wrong=1, which offers
+ *                       "Log out and use another account"; the code
+ *                       cookie is KEPT, because the invite is still good
+ *                       for the right login
  *   anything else    -> /app?team_invite=invalid; the cookie is removed
  */
 import { NextResponse, type NextRequest } from 'next/server';
@@ -40,8 +41,8 @@ export async function GET(request: NextRequest) {
     wrongEmail = !!error && /wrong_email/.test(error.message);
   }
 
-  url.pathname = '/app';
-  url.search = companyId ? '?joined=1' : wrongEmail ? '?team_invite=wrong_email' : '?team_invite=invalid';
+  url.pathname = wrongEmail ? '/join/confirm' : '/app';
+  url.search = companyId ? '?joined=1' : wrongEmail ? '?kind=team&wrong=1' : '?team_invite=invalid';
   const response = NextResponse.redirect(url);
   if (companyId) {
     // Open the dashboard on the company they just joined.

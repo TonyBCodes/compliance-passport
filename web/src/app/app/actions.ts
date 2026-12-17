@@ -902,6 +902,31 @@ export async function createInvite(_prev: ActionState, form: FormData): Promise<
   return { message: `Invite emailed to ${to}. The link in it works once, for ${INVITE_DAYS} days.` };
 }
 
+/**
+ * unlinkLogin — removes the login link from a staff record, so that login
+ * no longer sees the record as "My documents". Form fields: subject_id.
+ *
+ * Why: to undo a link made by mistake (owner's report, Dec 16, 2026: an
+ * invite opened while the owner was logged in linked the owner's own
+ * login), or when a person leaves. The login itself is not deleted, and a
+ * new invite can be sent afterwards. The database allows owners and
+ * admins to clear the link but never to point it at someone else
+ * (app.guard_account_link, migration 20261222000000).
+ */
+export async function unlinkLogin(form: FormData): Promise<void> {
+  const ctx = await editor();
+  if ('error' in ctx) return;
+  const subjectId = text(form, 'subject_id');
+  const subject = await loadSubject(ctx.session, ctx.membership.company_id, subjectId);
+  if (!subject) return;
+  await ctx.session.supabase
+    .from('subjects')
+    .update({ account_user_id: null })
+    .eq('company_id', ctx.membership.company_id)
+    .eq('id', subjectId);
+  revalidatePath('/app', 'layout');
+}
+
 /** cancelInvite — deletes an unused invite. Form fields: invite_id. */
 export async function cancelInvite(form: FormData): Promise<void> {
   const ctx = await editor();

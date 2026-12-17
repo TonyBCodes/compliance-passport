@@ -4,7 +4,8 @@
  *
  * Works like /join (the worker invite): saves the code in a short-lived,
  * browser-only cookie, then:
- *   - signed in already  -> /join/team/finish accepts the invite now;
+ *   - signed in already  -> /join/confirm?kind=team, which shows who is
+ *                           logged in and who the invite is for first;
  *   - not signed in      -> /signup?invited=team, which explains they must
  *                           use the email address the invite was sent to.
  * A link with no valid-looking code goes to the home page.
@@ -25,8 +26,8 @@ export async function GET(request: NextRequest) {
 
   const supabase = await createClient();
   const { data } = supabase ? await supabase.auth.getClaims() : { data: null };
-  url.pathname = data?.claims ? '/join/team/finish' : '/signup';
-  if (!data?.claims) url.search = '?invited=team';
+  url.pathname = data?.claims ? '/join/confirm' : '/signup';
+  url.search = data?.claims ? '?kind=team' : '?invited=team';
 
   const response = NextResponse.redirect(url);
   response.cookies.set(TEAM_INVITE_COOKIE, code, {

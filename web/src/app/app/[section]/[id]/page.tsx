@@ -40,6 +40,7 @@ import {
   deleteEvent,
   recordCredential,
   setArchived,
+  unlinkLogin,
   updateSubject,
   uploadDocument,
 } from '../../actions';
@@ -428,7 +429,21 @@ export default async function SubjectPage({ params }: { params: Promise<{ sectio
             <Card>
               <CardHeader title="Sign-in for this person" description="Lets them see their own statuses and upload their own documents. They cannot see anyone else." />
               <div className="space-y-4 p-5 text-sm">
-                {subject.account_user_id ? <Notice tone="success">This person has signed in and is linked to this record.</Notice> : null}
+                {subject.account_user_id ? (
+                  <Notice tone="success">
+                    {subject.account_user_id === session.userId
+                      ? 'This record is linked to your own login.'
+                      : 'This person has signed in and is linked to this record.'}
+                    {/* Undo a link made by mistake (e.g. an invite opened while
+                        someone else was logged in), or when a person leaves. */}
+                    {editable ? (
+                      <form action={unlinkLogin} className="mt-2">
+                        <input type="hidden" name="subject_id" value={subject.id} />
+                        <button className="text-sm font-medium underline">Unlink this login</button>
+                      </form>
+                    ) : null}
+                  </Notice>
+                ) : null}
                 {(invites.data ?? []).length > 0 ? (
                   <ul className="space-y-1.5 text-slate-600">
                     {(invites.data ?? []).map((inv) => (
