@@ -26,6 +26,10 @@ const NOT_CONNECTED = 'Sign-in is not connected yet. Please check back soon.';
  */
 async function siteUrl(): Promise<string> {
   if (process.env.NEXT_PUBLIC_SITE_URL) return process.env.NEXT_PUBLIC_SITE_URL.replace(/\/$/, '');
+  // In production the address must come from the setting above, never from
+  // the request's headers, so a forged Host header cannot change the link
+  // in a confirmation email (Supabase's own redirect allow-list is a second lock).
+  if (process.env.VERCEL_ENV === 'production') throw new Error('NEXT_PUBLIC_SITE_URL is not set');
   const h = await headers();
   const host = h.get('x-forwarded-host') ?? h.get('host') ?? 'localhost:3000';
   const proto = h.get('x-forwarded-proto') ?? (host.startsWith('localhost') ? 'http' : 'https');
