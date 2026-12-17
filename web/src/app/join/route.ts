@@ -2,7 +2,9 @@
  * route.ts (/join?code=...) — where a worker's invite link lands.
  *
  * Saves the code in a short-lived cookie (see lib/invite.ts), then:
- *   - signed in already  -> /join/finish links the account now;
+ *   - signed in already  -> /join/confirm, which shows who is logged in
+ *                           and who the invite is for, so a login that is
+ *                           already open is never used by accident;
  *   - not signed in      -> /signup, with a note to use the link's account.
  * A link with no valid-looking code goes to the home page.
  */
@@ -22,8 +24,8 @@ export async function GET(request: NextRequest) {
 
   const supabase = await createClient();
   const { data } = supabase ? await supabase.auth.getClaims() : { data: null };
-  url.pathname = data?.claims ? '/join/finish' : '/signup';
-  if (!data?.claims) url.search = '?invited=1';
+  url.pathname = data?.claims ? '/join/confirm' : '/signup';
+  url.search = data?.claims ? '?kind=staff' : '?invited=1';
 
   const response = NextResponse.redirect(url);
   response.cookies.set(INVITE_COOKIE, code, {
