@@ -16,7 +16,7 @@ a verified credential created. The original is **kept, encrypted**, only
 when the rule pack says the records must be kept (Michigan AFC: 2 years),
 and is deleted automatically when that period ends. ID documents and
 anything showing an ID or account number are never kept. A
-**reminder job** runs every 15 minutes, re-checks every subject with the
+**reminder job** runs on a schedule (daily for now, see "Daily reminder emails" below), re-checks every subject with the
 engine, and sends email (Resend) and text (Twilio) reminders on the rule
 pack's schedule, at the pack's send time in the recipient's own time zone.
 
@@ -31,7 +31,7 @@ awaiting_review --a person approves--> verified  (credential created; file kept
                 --nobody, 30 days----> expired_unreviewed (file deleted)
 
 daily: purgeExpiredOriginals() deletes kept files whose period is over
-every 15 min: evaluate() --> planReminders() --> Resend / Twilio --> reminder_deliveries
+each run:     evaluate() --> planReminders() --> caps --> one email per address (Resend) --> reminder_deliveries
 ```
 
 ## Where things live
@@ -54,7 +54,9 @@ every 15 min: evaluate() --> planReminders() --> Resend / Twilio --> reminder_de
 | Choices for the worker | `src/extraction/candidates.ts` | Built from the rule pack (house rule 3) |
 | When reminders go out | `src/reminders/plan.ts` | Pure logic; schedule from the pack |
 | Time zones | `src/reminders/time.ts` | 9:30 AM local, correct across daylight saving |
-| Signed links | `src/reminders/links.ts` | Ids only; app still asks for sign-in |
+| Signed links | `src/reminders/links.ts` | Ids only; app still asks for sign-in. Also confirm and stop links |
+| Address fingerprints | `src/reminders/addresses.ts` | Same SHA-256 as the database's `app.email_fingerprint` |
+| Live job, confirm and stop | `web/src/lib/server/reminders.ts`, `web/src/app/api/cron/reminders/route.ts`, `web/src/app/email/` | Server key, read-only except the logs |
 | Wording | `src/reminders/messages.ts` | English only for now |
 | Resend and Twilio | `src/reminders/senders.ts` | Plain `fetch`, easy to test |
 | The job | `src/reminders/run.ts` | Fresh evaluation every run |
@@ -89,6 +91,42 @@ job was down, it catches up the same day. If several tiers were missed, only
 the newest one is sent, with the true days left. Each send is remembered, so
 nobody gets the same reminder twice. Pending uploads do not stop reminders;
 an approved renewal does.
+
+## Daily reminder emails (added Wed Dec 16, 2026, US Eastern)
+
+What changed when the sending job was wired up:
+
+- **One email per person per day.** Everything due for an address at one
+  company is gathered into one email, worst news first (`composeDigestEmail`
+  in `src/reminders/messages.ts`). A person whose homes are in two time
+  zones can get two (one each morning).
+- **The home's time zone.** A staff member keeps the clock of the home they
+  work at, because the Michigan pack marks the `works_at` link with
+  `time_zone_from_target: true` (`src/engine/subject-zone.ts`). The
+  dashboard's "today" follows the same rule.
+- **Confirmed addresses only.** A staff member's own email and a company
+  login's email are confirmed at once. Any other address gets a "please
+  confirm" email and nothing else until its owner presses "Yes" on
+  `/email/confirm/<token>`. The database decides this
+  (`app.guard_contact_confirmation`); nobody signed in can mark an address
+  confirmed.
+- **Daily caps** (`reserve_email_send`, checked before every email): 4 per
+  address per day across all companies, 300 per company; confirmation
+  emails also 2 per address and 25 per company. A held reminder goes out on
+  a later run.
+- **Stop that sticks.** Every reminder has a "Stop these emails" link and the
+  `List-Unsubscribe` headers mail apps use. A stop is remembered per company
+  (`email_suppressions`) and cannot be undone by the company, even by
+  deleting and re-adding the address.
+- **The schedule.** `web/vercel.json` calls `/api/cron/reminders` once a day
+  at 16:00 UTC (11 AM Eastern, 10 AM Central in winter; an hour later in
+  summer). Vercel's free plan allows only one run a day and may start it
+  any time in that hour, so 16:00 UTC is the earliest that is safely after
+  9:30 AM in Michigan's Central-time counties. On a paid plan, change it to
+  `*/15 * * * *` and reminders go out close to 9:30 AM local everywhere.
+- **Off until switched on.** The job sends nothing unless
+  `REMINDERS_ENABLED` is `true`, and refuses any caller without
+  `CRON_SECRET`.
 
 ## Keeping originals for inspections
 
@@ -135,7 +173,10 @@ their access.
 | `CLAMD_HOST`, `CLAMD_PORT` | Where the ClamAV scanner listens (default port 3310) |
 | `RESEND_API_KEY`, `RESEND_FROM` | Email sending; `RESEND_FROM` on a domain with SPF, DKIM and DMARC |
 | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_MESSAGING_SERVICE_SID` | Text sending (A2P 10DLC registration per brand) |
-| `REMINDER_LINK_SECRET` | At least 32 random characters, for signing reminder links |
+| `REMINDER_LINK_SECRET` | At least 32 random characters, for signing the links in reminder, confirm and stop emails |
+| `CRON_SECRET` | At least 16 random characters. Vercel sends it with each scheduled run; the reminder job refuses calls without it |
+| `REMINDERS_ENABLED` | `true` to let the daily job send. Anything else = off |
+| `NEXT_PUBLIC_SITE_URL` | The site's address, e.g. `https://docredi.com`, used in links inside emails |
 | `DOCUMENT_MASTER_KEYS` | `1:<base64 of 32 random bytes>`; add `,2:<...>` to rotate. **Back it up somewhere safe: if it is lost, kept files cannot be opened** |
 | `DOCUMENT_LINK_SECRET` | At least 32 random characters, for signing view/print links |
 
@@ -158,7 +199,6 @@ checker has one expected warning: signed-in users can call
   the app's Supabase keys in Vercel.
 - A deployed ClamAV server (plan: the official `clamav/clamav` container on
   a small host, reachable only privately).
-- The Vercel Cron entry that calls `runReminders` every 15 minutes.
 - A cloud key service (KMS) to hold the master key, which would also allow
   destroying one company's key on request. Today the key is an environment
   secret.

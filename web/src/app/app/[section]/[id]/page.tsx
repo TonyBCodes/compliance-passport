@@ -27,6 +27,7 @@ import { ActionForm } from '@/components/app/ActionForm';
 import { AttributeInputs } from '@/components/app/AttributeInputs';
 import { attributeLabel, valueLabel } from '@/lib/pack-forms';
 import { InviteBox } from '@/components/app/InviteBox';
+import { ContactList } from '@/components/app/ContactList';
 import { StatusBadge, ToneBadge } from '@/components/app/StatusBadge';
 import { SubmitButton } from '@/components/app/SubmitButton';
 import { UploadForm } from '@/components/app/UploadForm';
@@ -38,7 +39,6 @@ import {
   cancelInvite,
   deleteEvent,
   recordCredential,
-  removeContact,
   setArchived,
   updateSubject,
   uploadDocument,
@@ -112,7 +112,7 @@ export default async function SubjectPage({ params }: { params: Promise<{ sectio
     isInviteKind
       ? session.supabase.from('subject_invites').select('id, created_at, expires_at, claimed_at').eq('subject_id', subject.id).order('created_at', { ascending: false }).limit(5)
       : Promise.resolve({ data: [] as { id: string; created_at: string; expires_at: string; claimed_at: string | null }[] }),
-    session.supabase.from('notification_contacts').select('id, address, channel, is_subject_self').eq('subject_id', subject.id),
+    session.supabase.from('notification_contacts').select('id, address, channel, is_subject_self, confirmed_at, opted_out_at').eq('subject_id', subject.id),
   ]);
   // The person's own email (staff records), if one is saved. It is also one
   // of the record's reminder emails, so they hear about their own renewals.
@@ -455,20 +455,7 @@ export default async function SubjectPage({ params }: { params: Promise<{ sectio
           <Card>
             <CardHeader title="Reminder emails" description="Who hears about this record’s renewals. Company-wide contacts are in Settings." />
             <div className="space-y-3 p-5 text-sm">
-              {(contacts.data ?? []).map((c) => (
-                <div key={c.id} className="flex items-center justify-between gap-2">
-                  <span>
-                    {c.address}
-                    {c.is_subject_self ? <span className="text-slate-500"> (their own email)</span> : null}
-                  </span>
-                  {editable ? (
-                    <form action={removeContact}>
-                      <input type="hidden" name="contact_id" value={c.id} />
-                      <button className="text-xs text-slate-400 hover:text-rose-600">Remove</button>
-                    </form>
-                  ) : null}
-                </div>
-              ))}
+              <ContactList contacts={contacts.data ?? []} editable={editable} />
               {editable ? (
                 <ActionForm action={addContact} className="flex gap-2">
                   <input type="hidden" name="subject_id" value={subject.id} />
@@ -476,7 +463,7 @@ export default async function SubjectPage({ params }: { params: Promise<{ sectio
                   <SubmitButton variant="quiet">Add</SubmitButton>
                 </ActionForm>
               ) : null}
-              <p className="text-xs text-slate-500">Reminder emails start once the daily reminder job is switched on.</p>
+              <p className="text-xs text-slate-500">One email a day lists what is due. Their own email is confirmed at once; any other address must confirm first (we email it a link).</p>
             </div>
           </Card>
 

@@ -19,11 +19,13 @@
  */
 import 'server-only';
 import {
+  effectiveTimeZone,
   evaluate,
   loadCompanyPolicy,
   todayIn,
   type CompanyPolicy,
   type CredentialRecord,
+  type EvaluationInput,
   type EvaluationReport,
   type LoadedPack,
   type RequirementResult,
@@ -170,14 +172,33 @@ export async function loadCompanySnapshot(session: Session, companyId: string): 
 }
 
 /**
- * evaluateSubject — takes the snapshot and one subject, returns the
- * engine's report for it. Builds the engine's input from the rows:
- *   related     = the subjects it links to that are current today
+ * subjectZone — takes the records and one subject, returns the time zone
+ * its day follows. A staff member follows the home they work at when the
+ * pack's link type says so (src/engine/subject-zone.ts); anything else
+ * keeps its own saved zone.
+ */
+export function subjectZone(snapshot: Pick<CompanySnapshot, 'pack' | 'subjects' | 'links'>, subject: SubjectRow): string {
+  const own = subject.time_zone || snapshot.pack.pack.pack.time_zone;
+  const today = todayIn(own);
+  const current = snapshot.links.filter((l) => (!l.starts_on || l.starts_on <= today) && (!l.ends_on || l.ends_on >= today));
+  const byId = new Map(snapshot.subjects.filter((s) => !s.archived_at).map((s) => [s.id, s]));
+  return effectiveTimeZone(snapshot.pack, { ...subject, time_zone: own }, current, byId);
+}
+
+/**
+ * factsFor — takes the records, one subject and the date to judge on,
+ * returns the engine's input (everything except as_of):
+ *   related     = the subjects it links to that are current on that date
  *   events      = its events
  *   credentials = its credentials
+ * Shared by the dashboard (evaluateSubject below) and the daily reminder
+ * job (lib/server/reminders.ts), so both judge a record the same way.
  */
-export function evaluateSubject(snapshot: Omit<CompanySnapshot, 'evaluated'>, subject: SubjectRow): EvaluationReport {
-  const asOf = todayIn(subject.time_zone || snapshot.pack.pack.pack.time_zone);
+export function factsFor(
+  snapshot: Pick<CompanySnapshot, 'subjects' | 'links' | 'events' | 'credentials'>,
+  subject: SubjectRow,
+  asOf: string,
+): Omit<EvaluationInput, 'as_of'> {
   const byId = new Map(snapshot.subjects.map((s) => [s.id, s]));
 
   const related = snapshot.links
@@ -204,13 +225,22 @@ export function evaluateSubject(snapshot: Omit<CompanySnapshot, 'evaluated'>, su
       replaced_by: c.replaced_by,
     }));
 
-  return evaluate(snapshot.pack, {
+  return {
     subject: { id: subject.id, kind: subject.kind, attributes: subject.attributes as Record<string, never> },
     related,
     events: snapshot.events.filter((e) => e.subject_id === subject.id).map((e) => ({ event_type: e.event_type, occurred_on: e.occurred_on })),
     credentials,
-    as_of: asOf,
-  }, snapshot.policy);
+  };
+}
+
+/**
+ * evaluateSubject — takes the snapshot and one subject, returns the
+ * engine's report for it. "Today" is worked out in the time zone the
+ * subject follows (house rule 8): for staff, the home they work at.
+ */
+export function evaluateSubject(snapshot: Omit<CompanySnapshot, 'evaluated'>, subject: SubjectRow): EvaluationReport {
+  const asOf = todayIn(subjectZone(snapshot, subject));
+  return evaluate(snapshot.pack, { ...factsFor(snapshot, subject, asOf), as_of: asOf }, snapshot.policy);
 }
 
 /** One row of the "needs attention" and "coming up" lists. */

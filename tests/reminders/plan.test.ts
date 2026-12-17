@@ -14,7 +14,7 @@ import { localClock, localTimeToUtc } from '../../src/reminders/time.js';
 
 const SCHEDULE = { days_before: [30, 14, 7, 1, 0], send_time_local: '09:30' };
 const SUBJECT = { company_id: 'co-1', subject_id: 'person-1', display_name: 'Jane D.', time_zone: 'America/Detroit' };
-const EMAIL: ReminderContact = { id: 'c-email', channel: 'email', address: 'jane@example.com', time_zone: null, sms_consent_at: null, opted_out_at: null };
+const EMAIL: ReminderContact = { id: 'c-email', channel: 'email', address: 'jane@example.com', time_zone: null, sms_consent_at: null, opted_out_at: null, confirmed_at: new Date('2026-12-01') };
 
 /** A result for a held card good through validUntil. */
 function held(validUntil: string, status: RequirementResult['status'] = 'met'): RequirementResult {
@@ -141,6 +141,12 @@ describe('who gets a reminder', () => {
     const consented: ReminderContact = { ...noConsent, id: 'c4', sms_consent_at: new Date() };
     const planned = plan('2027-01-25T14:30:00Z', [held('2027-01-31')], { contacts: [optedOut, noConsent, consented] });
     expect(planned.map((r) => r.contact.id)).toEqual(['c4']);
+  });
+
+  it('emails go only to confirmed addresses (owner rule, Dec 16, 2026 ET)', () => {
+    const waiting = { ...EMAIL, id: 'c-waiting', confirmed_at: null };
+    const planned = plan('2027-01-25T14:30:00Z', [held('2027-01-31')], { contacts: [waiting, EMAIL] });
+    expect(planned.map((r) => r.contact.id)).toEqual(['c-email']);
   });
 
   it('uses the recipient\'s own time zone when they have one', () => {

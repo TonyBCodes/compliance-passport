@@ -292,6 +292,10 @@ link_types:
     # The owner's rule (Dec 15, 2026): staff cannot be added without at
     # least one home they work at.
     required: true
+    # The staff member's clock follows the home (owner's ask, Dec 16, 2026
+    # ET): reminders go out at 9:30 AM in the home's time zone, so staff at
+    # a Central-time home in the Upper Peninsula get them at 9:30 Central.
+    time_zone_from_target: true
     description: The person is assigned to work at this home.
 
 # -----------------------------------------------------------------------------

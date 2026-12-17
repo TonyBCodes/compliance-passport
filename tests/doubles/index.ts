@@ -21,7 +21,7 @@ import type {
 import type { MalwareScanner, ScanResult } from '../../src/documents/scanner.js';
 import { MasterKeyProvider } from '../../src/documents/encryption.js';
 import type { DateReader, ReadOutcome, ReadRequest } from '../../src/extraction/claude-reader.js';
-import type { DeliveryRecord, ReminderBatch, ReminderRepository } from '../../src/reminders/run.js';
+import type { DeliveryRecord, ReminderBatch, ReminderRepository, ReserveResult } from '../../src/reminders/run.js';
 import { reminderKey } from '../../src/reminders/plan.js';
 import type { EmailSender, OutgoingEmail, OutgoingSms, SmsSender } from '../../src/reminders/senders.js';
 import { SendError } from '../../src/reminders/senders.js';
@@ -161,6 +161,22 @@ export class InMemoryReminderRepository implements ReminderRepository {
   }
   async recordDelivery(d: DeliveryRecord): Promise<void> {
     this.deliveries.push(d);
+  }
+
+  /**
+   * A tiny stand-in for the database's daily caps (reserve_email_send):
+   * at most `perAddressPerDay` emails to one address, and none to an
+   * address in `stopped`. The real rules are tested against the real
+   * database in tests/db/reminder-contacts.test.ts.
+   */
+  perAddressPerDay = 4;
+  readonly stopped = new Set<string>();
+  readonly reservations: { companyId: string; address: string }[] = [];
+  async reserveSend(companyId: string, address: string): Promise<ReserveResult> {
+    if (this.stopped.has(address)) return 'stopped';
+    if (this.reservations.filter((r) => r.address === address).length >= this.perAddressPerDay) return 'address_limit';
+    this.reservations.push({ companyId, address });
+    return 'ok';
   }
 }
 

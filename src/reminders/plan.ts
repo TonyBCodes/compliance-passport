@@ -65,6 +65,13 @@ export interface ReminderContact {
   time_zone: string | null;
   sms_consent_at: Date | null;
   opted_out_at: Date | null;
+  /**
+   * When the address was confirmed (notification_contacts.confirmed_at).
+   * Email reminders go only to confirmed addresses: a staff member's own
+   * email and a company login's email are confirmed at once; any other
+   * address only after its owner clicks our confirmation link.
+   */
+  confirmed_at: Date | null;
 }
 
 /** One reminder the job should send now. */
@@ -117,11 +124,13 @@ function lapseOf(result: RequirementResult): { kind: 'ends' | 'due'; date_shown:
 
 /**
  * canReach — true if we may contact this person on this channel now.
- * Opted-out contacts never get messages; texts also need recorded consent.
+ * Opted-out contacts never get messages; texts need recorded consent, and
+ * emails need a confirmed address (owner's rule, Dec 16, 2026 ET).
  */
-function canReach(contact: ReminderContact): boolean {
+export function canReach(contact: ReminderContact): boolean {
   if (contact.opted_out_at) return false;
   if (contact.channel === 'sms' && !contact.sms_consent_at) return false;
+  if (contact.channel === 'email' && !contact.confirmed_at) return false;
   return true;
 }
 
