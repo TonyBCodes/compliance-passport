@@ -19,6 +19,7 @@ import { AttributeInputs } from '@/components/app/AttributeInputs';
 import { StatusBadge } from '@/components/app/StatusBadge';
 import { SubmitButton } from '@/components/app/SubmitButton';
 import { Card, EmptyState, Field, inputClass, Notice, PageHeader } from '@/components/app/ui';
+import { summaryValues, valueLabel, type AttributeDef } from '@/lib/pack-forms';
 import { addSubject } from '../actions';
 
 /**
@@ -171,7 +172,7 @@ export default async function SectionPage({
                       {r.subject.account_user_id ? <span className="ml-2 text-xs text-emerald-700">signed in</span> : null}
                     </td>
                     <td className="px-5 py-3 text-slate-600">
-                      <SubjectDetails attributes={r.subject.attributes} links={r.linksOut as string[]} linksIn={r.linksIn} />
+                      <SubjectDetails defs={kindDef?.attributes ?? {}} attributes={r.subject.attributes} links={r.linksOut as string[]} linksIn={r.linksIn} />
                     </td>
                     <td className="px-5 py-3 text-slate-600">
                       {r.total === 0 ? '—' : `${r.good} of ${r.total} good`}
@@ -191,12 +192,27 @@ export default async function SectionPage({
 
 /**
  * SubjectDetails — a one-line summary of a record's attributes and links,
- * e.g. "Direct care staff, Medication staff · Maple St".
+ * e.g. "Direct care staff, Medication staff · Maple St" for staff, or
+ * "Detroit · Wayne · Specially certified · 4 linked" for a home.
+ * Takes the pack's attribute definitions (defs) so it knows which plain
+ * answers the pack marks "summary: true" (e.g. a home's city and county).
  */
-function SubjectDetails({ attributes, links, linksIn }: { attributes: Record<string, unknown>; links: string[]; linksIn: number }) {
-  const parts: string[] = [];
+function SubjectDetails({
+  defs,
+  attributes,
+  links,
+  linksIn,
+}: {
+  defs: Record<string, AttributeDef>;
+  attributes: Record<string, unknown>;
+  links: string[];
+  linksIn: number;
+}) {
+  // Answers the pack picked for the summary come first (where it is).
+  const parts: string[] = summaryValues(defs, attributes);
   for (const [k, v] of Object.entries(attributes)) {
-    if (Array.isArray(v) && v.length) parts.push(v.map((x) => humanize(String(x))).join(', '));
+    if (defs[k]?.summary) continue; // already shown above
+    if (Array.isArray(v) && v.length) parts.push(v.map((x) => valueLabel(String(x))).join(', '));
     else if (v === true) parts.push(humanize(k));
   }
   if (links.length) parts.push(links.join(', '));

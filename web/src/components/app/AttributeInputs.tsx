@@ -5,9 +5,9 @@
  * certified; nothing here is specific to one industry).
  *
  * Field names follow lib/pack-forms.ts (attr:<name>), which reads them back.
+ * Labels come from the pack's "label" when it gives one (e.g. "ZIP code").
  */
-import { attrField, type AttributeDef } from '@/lib/pack-forms';
-import { humanize } from '@/lib/format';
+import { attrField, attributeLabel, valueLabel, type AttributeDef } from '@/lib/pack-forms';
 import { inputClass } from './ui';
 
 /**
@@ -25,7 +25,7 @@ export function AttributeInputs({ defs, values = {} }: { defs: Record<string, At
           return (
             <fieldset key={name}>
               <legend className="text-sm font-medium text-slate-700">
-                {humanize(name)}
+                {attributeLabel(name, def)}
                 {/* The pack can say at least one must be ticked (e.g. staff roles). */}
                 {def.required ? <span className="ml-1 font-normal text-rose-600">(pick at least one)</span> : null}
               </legend>
@@ -34,7 +34,7 @@ export function AttributeInputs({ defs, values = {} }: { defs: Record<string, At
                 {(def.values ?? []).map((v) => (
                   <label key={v} className="flex items-center gap-2 text-sm">
                     <input type="checkbox" name={field} value={v} defaultChecked={chosen.has(v)} className="size-4 rounded border-slate-300 text-brand" />
-                    {humanize(v)}
+                    {valueLabel(v)}
                   </label>
                 ))}
               </div>
@@ -46,7 +46,7 @@ export function AttributeInputs({ defs, values = {} }: { defs: Record<string, At
             <label key={name} className="flex items-start gap-2 text-sm">
               <input type="checkbox" name={field} defaultChecked={current === true} className="mt-0.5 size-4 rounded border-slate-300 text-brand" />
               <span>
-                <span className="font-medium text-slate-700">{humanize(name)}</span>
+                <span className="font-medium text-slate-700">{attributeLabel(name, def)}</span>
                 <span className="block text-xs text-slate-500">{def.description}</span>
               </span>
             </label>
@@ -56,14 +56,14 @@ export function AttributeInputs({ defs, values = {} }: { defs: Record<string, At
           return (
             <label key={name} className="block">
               <span className="text-sm font-medium text-slate-700">
-                {humanize(name)}
+                {attributeLabel(name, def)}
                 {def.required ? <span className="ml-1 font-normal text-rose-600">(required)</span> : null}
               </span>
               <select name={field} required={def.required} defaultValue={typeof current === 'string' ? current : ''} className={`mt-1 ${inputClass}`}>
                 <option value="">Not set</option>
                 {(def.values ?? []).map((v) => (
                   <option key={v} value={v}>
-                    {humanize(v)}
+                    {valueLabel(v)}
                   </option>
                 ))}
               </select>
@@ -74,7 +74,7 @@ export function AttributeInputs({ defs, values = {} }: { defs: Record<string, At
         return (
           <label key={name} className="block">
             <span className="text-sm font-medium text-slate-700">
-              {humanize(name)}
+              {attributeLabel(name, def)}
               {def.required ? <span className="ml-1 font-normal text-rose-600">(required)</span> : null}
             </span>
             <input

@@ -16,6 +16,11 @@
 #   2025 AFC ruleset; driver's license images and background-check reports
 #   are never kept, house rule 5).
 #
+#   Added Dec 16, 2026 (still no requirement changed): where each home is
+#   (street address, city, county, ZIP code, phone). The app asks for these
+#   when an owner first signs in. The county also picks the home's time
+#   zone (four Upper Peninsula counties are on Central time).
+#
 #   Two places where turning words into data forced a choice. Both are
 #   flagged as gaps for the owner:
 #     1. "Specially certified staff" is worked out from data: staff linked
@@ -75,6 +80,137 @@ subject_kinds:
   home:
     description: One licensed AFC home.
     attributes:
+      # WHERE THE HOME IS (owner's ask, Dec 16, 2026 ET: capture each home's
+      # location first thing after sign-up). These are data-entry fields,
+      # not rules: no requirement tests them yet. County is kept because
+      # Michigan health networks are county based and some counties issue
+      # their own version of a certificate (see pack notes), so county rules
+      # can use it later without asking again.
+      street_address:
+        type: text
+        label: Street address
+        required: true
+        description: >-
+          The home's street address, e.g. 1234 Maple St. A business address,
+          not a resident's.
+      city:
+        type: text
+        label: City
+        required: true
+        summary: true
+        description: The city or township in the home's mailing address.
+      county:
+        type: choice
+        label: County
+        required: true
+        summary: true
+        description: >-
+          The Michigan county the home is in. Also sets the home's time zone:
+          four Upper Peninsula counties are on Central time.
+        values:
+          - Alcona
+          - Alger
+          - Allegan
+          - Alpena
+          - Antrim
+          - Arenac
+          - Baraga
+          - Barry
+          - Bay
+          - Benzie
+          - Berrien
+          - Branch
+          - Calhoun
+          - Cass
+          - Charlevoix
+          - Cheboygan
+          - Chippewa
+          - Clare
+          - Clinton
+          - Crawford
+          - Delta
+          - Dickinson
+          - Eaton
+          - Emmet
+          - Genesee
+          - Gladwin
+          - Gogebic
+          - "Grand Traverse"
+          - Gratiot
+          - Hillsdale
+          - Houghton
+          - Huron
+          - Ingham
+          - Ionia
+          - Iosco
+          - Iron
+          - Isabella
+          - Jackson
+          - Kalamazoo
+          - Kalkaska
+          - Kent
+          - Keweenaw
+          - Lake
+          - Lapeer
+          - Leelanau
+          - Lenawee
+          - Livingston
+          - Luce
+          - Mackinac
+          - Macomb
+          - Manistee
+          - Marquette
+          - Mason
+          - Mecosta
+          - Menominee
+          - Midland
+          - Missaukee
+          - Monroe
+          - Montcalm
+          - Montmorency
+          - Muskegon
+          - Newaygo
+          - Oakland
+          - Oceana
+          - Ogemaw
+          - Ontonagon
+          - Osceola
+          - Oscoda
+          - Otsego
+          - Ottawa
+          - "Presque Isle"
+          - Roscommon
+          - Saginaw
+          - "St. Clair"
+          - "St. Joseph"
+          - Sanilac
+          - Schoolcraft
+          - Shiawassee
+          - Tuscola
+          - "Van Buren"
+          - Washtenaw
+          - Wayne
+          - Wexford
+        # Gogebic, Iron, Dickinson and Menominee counties (on the Wisconsin
+        # border) keep Central time; the rest of Michigan is Eastern
+        # (pack.time_zone). "America/Menominee" is the time zone database's
+        # name for exactly that area ("Central - MI (Wisconsin border)").
+        time_zone_by_value:
+          Dickinson: America/Menominee
+          Gogebic: America/Menominee
+          Iron: America/Menominee
+          Menominee: America/Menominee
+      zip_code:
+        type: text
+        label: ZIP code
+        required: true
+        description: The 5-digit ZIP code, e.g. 48201.
+      phone:
+        type: text
+        label: Home phone
+        description: >-
+          The home's own phone number (optional), for inspectors and staff.
+          Not a resident's or a worker's personal number.
       specially_certified:
         type: boolean
         description: >-

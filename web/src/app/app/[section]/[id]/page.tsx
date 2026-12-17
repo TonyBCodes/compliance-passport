@@ -25,6 +25,7 @@ import { sectionByKind, sectionByPath, subjectHref } from '@/lib/sections';
 import { getBrand } from '@/config/brand';
 import { ActionForm } from '@/components/app/ActionForm';
 import { AttributeInputs } from '@/components/app/AttributeInputs';
+import { attributeLabel, valueLabel } from '@/lib/pack-forms';
 import { InviteBox } from '@/components/app/InviteBox';
 import { StatusBadge, ToneBadge } from '@/components/app/StatusBadge';
 import { SubmitButton } from '@/components/app/SubmitButton';
@@ -372,9 +373,12 @@ export default async function SubjectPage({ params }: { params: Promise<{ sectio
                     <span className="font-medium text-slate-700">Email:</span> {ownEmail ?? '—'}
                   </p>
                 ) : null}
+                {/* Labels come from the pack when it gives one (e.g. "ZIP code").
+                    Typed text (an address, a phone number) is shown exactly as typed. */}
                 {Object.entries(subject.attributes).map(([k, v]) => (
                   <p key={k}>
-                    <span className="font-medium text-slate-700">{humanize(k)}:</span> {Array.isArray(v) ? v.map((x) => humanize(String(x))).join(', ') || '—' : String(v)}
+                    <span className="font-medium text-slate-700">{attributeLabel(k, kindDef?.attributes[k])}:</span>{' '}
+                    {Array.isArray(v) ? v.map((x) => valueLabel(String(x))).join(', ') || '—' : typeof v === 'boolean' ? (v ? 'Yes' : 'No') : kindDef?.attributes[k]?.type === 'choice' ? valueLabel(String(v)) : String(v)}
                   </p>
                 ))}
               </div>

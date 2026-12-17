@@ -15,6 +15,12 @@ export interface AttributeDef {
   values?: string[];
   /** true when the pack says a record cannot be saved without an answer. */
   required?: boolean;
+  /** The words to show next to the box, e.g. "ZIP code". */
+  label?: string;
+  /** true shows the answer in the list page's one-line "Details" column. */
+  summary?: boolean;
+  /** For a choice: answer -> IANA time zone the record is then in. */
+  time_zone_by_value?: Record<string, string>;
 }
 
 /** One link type as a rule pack declares it (same shape as the engine's link type). */
@@ -29,6 +35,80 @@ export interface LinkTypeDef {
 /** The form field name used for an attribute, e.g. "attr:roles". */
 export function attrField(name: string): string {
   return `attr:${name}`;
+}
+
+/**
+ * attributeLabel — takes an attribute's id and definition, returns the
+ * words to show for it: the pack's label when it gives one ("ZIP code"),
+ * otherwise the id as words ("street_address" -> "Street address").
+ */
+export function attributeLabel(name: string, def: Pick<AttributeDef, 'label'> | undefined): string {
+  if (def?.label) return def.label;
+  const words = name.replace(/[._-]+/g, ' ').trim();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+/**
+ * valueLabel — takes one allowed value of a choice or list attribute,
+ * returns the words to show for it.
+ *   - Values written as ids ("direct_care_staff") become words
+ *     ("Direct care staff").
+ *   - Values the pack already writes as words ("St. Clair", "Grand
+ *     Traverse") are shown exactly as written. Turning them into words
+ *     again would break names like "St. Clair" (the dot would vanish).
+ */
+export function valueLabel(value: string): string {
+  return /^[a-z0-9][a-z0-9._-]*$/.test(value) ? attributeLabel(value, undefined) : value;
+}
+
+/**
+ * timeZoneFor — works out which time zone a record should be saved with.
+ *
+ * Takes:
+ *   defs        the pack's attribute definitions for this kind of record
+ *   attributes  the answers about to be saved
+ *   packZone    the pack's own time zone (e.g. America/Detroit)
+ *
+ * Returns:
+ *   - null when no attribute of this kind picks a time zone (e.g. staff),
+ *     meaning "leave the record's zone as it is";
+ *   - otherwise the zone for the answer given (e.g. Gogebic County ->
+ *     America/Menominee), or packZone when the answer is not listed or
+ *     missing (e.g. Wayne County keeps Eastern time).
+ *
+ * Why: "today" for a record is worked out in its own time zone (house rule
+ * 8), and which places use which zone is pack data (house rule 3).
+ */
+export function timeZoneFor(defs: Record<string, AttributeDef>, attributes: Record<string, unknown>, packZone: string): string | null {
+  let decides = false;
+  for (const [name, def] of Object.entries(defs)) {
+    if (!def.time_zone_by_value) continue;
+    decides = true;
+    const answer = attributes[name];
+    if (typeof answer === 'string' && def.time_zone_by_value[answer]) return def.time_zone_by_value[answer];
+  }
+  return decides ? packZone : null;
+}
+
+/**
+ * summaryValues — takes the pack's attribute definitions and a record's
+ * answers, returns the answers the pack marks "summary: true", in the
+ * pack's order (e.g. ["Detroit", "Wayne"]). Used for the one-line
+ * "Details" column, so homes can be told apart at a glance.
+ */
+export function summaryValues(defs: Record<string, AttributeDef>, attributes: Record<string, unknown>): string[] {
+  const out: string[] = [];
+  for (const [name, def] of Object.entries(defs)) {
+    if (!def.summary) continue;
+    const v = attributes[name];
+    if (v === undefined || v === null || v === '') continue;
+    if (Array.isArray(v)) {
+      if (v.length) out.push(v.map(String).join(', '));
+    } else {
+      out.push(String(v));
+    }
+  }
+  return out;
 }
 
 /**
@@ -126,7 +206,9 @@ export function requiredProblems(
     // An empty list, missing value or blank text counts as "no answer".
     // (Booleans are always answered: unticked is false.)
     const empty = value === undefined || value === null || value === '' || (Array.isArray(value) && value.length === 0);
-    if (empty) problems.push(def.type === 'list' ? `Pick at least one ${humanName(name, true)}.` : `Please fill in ${humanName(name, false)}.`);
+    // Use the pack's label when it has one ("Please fill in ZIP code.").
+    const words = def.label ?? humanName(name, def.type === 'list');
+    if (empty) problems.push(def.type === 'list' ? `Pick at least one ${words}.` : `Please fill in ${words}.`);
   }
   for (const [name, def] of Object.entries(linkDefs)) {
     if (!def.required) continue;

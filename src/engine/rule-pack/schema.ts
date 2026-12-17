@@ -281,6 +281,16 @@ const evidenceSchema = z.strictObject({
 // ---------------------------------------------------------------------------
 
 /**
+ * An IANA time zone name such as "America/Detroit" or "America/Menominee".
+ * The shape matches the database's check on subjects.time_zone, so a zone
+ * the pack names can always be saved. (Whether the zone really exists is
+ * checked in loader.ts, which can ask the computer's time zone list.)
+ */
+const ianaZone = z
+  .string()
+  .regex(/^[A-Za-z_]+(\/[A-Za-z0-9_+-]+)*$/, 'write a time zone like America/Detroit');
+
+/**
  * One attribute a subject can carry, e.g. a person's roles or whether a home
  * is specially certified. Declaring attributes lets the loader catch typos:
  * a condition on "subject.role" (missing "s") fails the check.
@@ -297,6 +307,22 @@ const attributeSchema = z.strictObject({
   // This is a data-entry rule the pack declares (house rule 3), not a
   // compliance requirement: it never makes a requirement "met" or "missing".
   required: z.boolean().default(false),
+  // label: the words shown next to the box in the app, e.g. "ZIP code".
+  // Optional: without one, the app turns the attribute's id into words
+  // ("street_address" -> "Street address").
+  label: z.string().min(1).optional(),
+  // summary: true shows this answer in the one-line "Details" column of
+  // the list page (e.g. a home's city and county), so people can tell
+  // records apart at a glance. Display only; no rule reads it.
+  summary: z.boolean().default(false),
+  // time_zone_by_value (choice attributes only): the IANA time zone a
+  // record is in when it has this answer, e.g. a Michigan home in Gogebic
+  // County is on Central time ("America/Menominee"). The app saves that
+  // zone on the record, so "today" is worked out where the record really is
+  // (house rule 8). Answers not listed keep the pack's own time_zone.
+  // Why it lives in the pack: which places use which zone is a fact about
+  // a place, i.e. data (house rule 3), not something to hard-code.
+  time_zone_by_value: z.record(z.string(), ianaZone).optional(),
 });
 export type AttributeDefinition = z.infer<typeof attributeSchema>;
 

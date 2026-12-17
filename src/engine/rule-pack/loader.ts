@@ -100,6 +100,20 @@ export function loadRulePack(yamlText: string, label = 'rule pack'): LoadedPack 
   };
 }
 
+/**
+ * isRealTimeZone — takes a name like "America/Detroit", returns true when
+ * the computer's time zone list knows it. Asking Intl (built into
+ * JavaScript) to use the zone throws a RangeError for an unknown one.
+ */
+function isRealTimeZone(zone: string): boolean {
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: zone });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Turns zod's error list into plain sentences with the path to the field. */
 function formatZodIssues(error: z.ZodError): string[] {
   return error.issues.map((issue) => {
@@ -136,6 +150,24 @@ function crossCheck(pack: RulePack): string[] {
   for (const kind of Object.keys(pack.document_retention)) {
     if (!kinds[kind]) problems.push(`document_retention names unknown subject kind "${kind}"`);
   }
+  // time_zone_by_value: only on "choice" attributes, every listed answer
+  // must be one of the attribute's values, and every zone must be a real
+  // time zone. A typo here would quietly put a record on the wrong "today".
+  for (const [kindId, kind] of Object.entries(kinds)) {
+    for (const [attrId, attr] of Object.entries(kind.attributes)) {
+      if (!attr.time_zone_by_value) continue;
+      const at = `subject kind "${kindId}" attribute "${attrId}": time_zone_by_value`;
+      if (attr.type !== 'choice') {
+        problems.push(`${at} only works on a "choice" attribute`);
+        continue;
+      }
+      for (const [value, zone] of Object.entries(attr.time_zone_by_value)) {
+        if (!attr.values?.includes(value)) problems.push(`${at} names "${value}", which is not one of the attribute's values`);
+        if (!isRealTimeZone(zone)) problems.push(`${at} names unknown time zone "${zone}"`);
+      }
+    }
+  }
+
   for (const [linkId, link] of Object.entries(pack.link_types)) {
     if (!kinds[link.from]) problems.push(`link type "${linkId}" starts from unknown subject kind "${link.from}"`);
     if (!kinds[link.to]) problems.push(`link type "${linkId}" points to unknown subject kind "${link.to}"`);
