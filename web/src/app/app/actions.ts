@@ -33,7 +33,7 @@ import type { LoadedPack } from '@engine/index';
 import { getBrand } from '@/config/brand';
 import { companyPack } from '@/lib/data/compliance';
 import { ACTIVE_COMPANY_COOKIE, canEdit, getActiveMembership, getSession, type Membership, type Session } from '@/lib/data/workspace';
-import { attributesFromForm, isIsoDateText, requiredProblems, type LinkTypeDef } from '@/lib/pack-forms';
+import { attributesFromForm, isIsoDateText, requiredProblems, timeZoneFor, type LinkTypeDef } from '@/lib/pack-forms';
 import { documentServices, documentSetup, ReviewRepository } from '@/lib/server/documents';
 import { emailSender } from '@/lib/server/email';
 import type { ActionState } from './action-state';
@@ -262,8 +262,11 @@ export async function switchCompany(form: FormData): Promise<void> {
 /**
  * addSubject — adds a home, a staff member, etc.
  * Form fields: kind, display_name, attr:* (the pack's attributes),
- * link:<link_type> (subjects to link to), event:<event_type> (dates).
- * On success, opens the new record.
+ * link:<link_type> (subjects to link to), event:<event_type> (dates),
+ * and optionally then=overview.
+ * On success, opens the new record, or goes back to the Overview when the
+ * form says then=overview (the first sign-in "add your first home" step,
+ * so the owner lands on the getting-started list next).
  */
 export async function addSubject(_prev: ActionState, form: FormData): Promise<ActionState> {
   const ctx = await editor();
@@ -296,8 +299,10 @@ export async function addSubject(_prev: ActionState, form: FormData): Promise<Ac
       kind,
       display_name: name,
       attributes,
-      // "Today" for this record is worked out in the pack's time zone (house rule 8).
-      time_zone: pack.pack.pack.time_zone,
+      // "Today" for this record is worked out in its own time zone (house
+      // rule 8): the pack's zone, unless an answer picks another one (e.g.
+      // a Michigan home in Gogebic County is on Central time).
+      time_zone: timeZoneFor(kindDef.attributes, attributes, pack.pack.pack.time_zone) ?? pack.pack.pack.time_zone,
     })
     .select('id')
     .single();
@@ -326,6 +331,9 @@ export async function addSubject(_prev: ActionState, form: FormData): Promise<Ac
   }
 
   revalidatePath('/app', 'layout');
+  // Only the one fixed address '/app' is allowed here, never a typed one,
+  // so this can't be used to send someone to another site.
+  if (text(form, 'then') === 'overview') redirect('/app');
   redirect(`${sectionPath(kind)}/${created.id}`);
 }
 
@@ -445,9 +453,12 @@ export async function updateSubject(_prev: ActionState, form: FormData): Promise
   const own = isPerson && form.has('own_email') ? ownEmailFromForm(form) : null;
   if (own && 'error' in own) return own;
 
+  // If an answer decides the time zone (e.g. a home's county), keep the
+  // record's zone in step with it; otherwise leave the zone alone.
+  const zone = timeZoneFor(kindDef.attributes, attributes, pack.pack.pack.time_zone);
   const { error } = await session.supabase
     .from('subjects')
-    .update({ display_name: name, attributes })
+    .update({ display_name: name, attributes, ...(zone ? { time_zone: zone } : {}) })
     .eq('id', subject.id);
   if (error) return { error: friendly(error.message) };
 

@@ -157,3 +157,75 @@ describe('required answers', () => {
     expect(problemsWith(data).length).toBeGreaterThan(0);
   });
 });
+
+// Where each home is (owner's ask, Dec 16, 2026): address fields on homes,
+// and the county choosing the home's time zone. All declared in the pack
+// (house rule 3), so these tests check the pack and the format, not code
+// written for Michigan.
+describe('home location fields and time_zone_by_value', () => {
+  it('Michigan AFC asks for street address, city, county and ZIP code (phone optional)', async () => {
+    const home = (await miAfc()).pack.subject_kinds.home!.attributes;
+    expect(home.street_address?.required).toBe(true);
+    expect(home.city?.required).toBe(true);
+    expect(home.county?.required).toBe(true);
+    expect(home.zip_code?.required).toBe(true);
+    expect(home.phone?.required).toBe(false);
+    expect(home.zip_code?.label).toBe('ZIP code');
+    // City and county show in the Homes list's one-line details.
+    expect(home.city?.summary).toBe(true);
+    expect(home.county?.summary).toBe(true);
+    expect(home.street_address?.summary).toBe(false);
+  });
+
+  it('lists all 83 Michigan counties, each once', async () => {
+    const counties = (await miAfc()).pack.subject_kinds.home!.attributes.county!.values!;
+    expect(counties.length).toBe(83);
+    expect(new Set(counties).size).toBe(83);
+    expect(counties).toContain('St. Clair');
+    expect(counties).toContain('Wayne');
+  });
+
+  it('puts the four Wisconsin-border counties on Central time, and no others', async () => {
+    const zones = (await miAfc()).pack.subject_kinds.home!.attributes.county!.time_zone_by_value!;
+    expect(zones).toEqual({
+      Dickinson: 'America/Menominee',
+      Gogebic: 'America/Menominee',
+      Iron: 'America/Menominee',
+      Menominee: 'America/Menominee',
+    });
+  });
+
+  it('rejects time_zone_by_value on an attribute that is not a choice', () => {
+    const data = miniPack();
+    data.subject_kinds.shop.attributes.hazardous.time_zone_by_value = { yes: 'America/Chicago' };
+    expect(problemsWith(data).join(' ')).toMatch(/only works on a "choice" attribute/);
+  });
+
+  it('rejects an answer that is not one of the choice values', () => {
+    const data = miniPack();
+    data.subject_kinds.shop.attributes.region = {
+      type: 'choice',
+      description: 'test',
+      values: ['north', 'south'],
+      time_zone_by_value: { west: 'America/Chicago' },
+    };
+    expect(problemsWith(data).join(' ')).toMatch(/names "west", which is not one of the attribute's values/);
+  });
+
+  it('rejects a time zone that does not exist', () => {
+    const data = miniPack();
+    data.subject_kinds.shop.attributes.region = {
+      type: 'choice',
+      description: 'test',
+      values: ['north'],
+      time_zone_by_value: { north: 'America/Atlantis' },
+    };
+    expect(problemsWith(data).join(' ')).toMatch(/unknown time zone "America\/Atlantis"/);
+  });
+
+  it('rejects an unknown key such as a misspelled "sumary"', () => {
+    const data = miniPack();
+    data.subject_kinds.shop.attributes.hazardous.sumary = true;
+    expect(problemsWith(data).length).toBeGreaterThan(0);
+  });
+});
