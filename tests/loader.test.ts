@@ -279,3 +279,49 @@ describe('license details and unique_by', () => {
     expect(problemsWith(data).length).toBeGreaterThan(0);
   });
 });
+
+// The owner as their own first staff member (owner's ask, Dec 16, 2026 ET):
+// the pack says which answers to pre-tick for the person who runs the
+// company. These check the Michigan pack's choice and that the loader
+// refuses suggestions it could never use.
+describe('suggested_for_owner', () => {
+  it('Michigan AFC pre-ticks "licensee or administrator" for an owner who works in their homes', async () => {
+    const roles = (await miAfc()).pack.subject_kinds.person!.attributes.roles!;
+    expect(roles.suggested_for_owner).toEqual(['licensee_or_administrator']);
+  });
+
+  it('rejects suggested_for_owner on an attribute that is not a choice or list', () => {
+    const data = miniPack();
+    data.subject_kinds.shop.attributes.hazardous.suggested_for_owner = ['true'];
+    expect(problemsWith(data).join(' ')).toMatch(/suggested_for_owner only works on a "choice" or "list" attribute/);
+  });
+
+  it('rejects a suggestion that is not one of the values', () => {
+    const data = miniPack();
+    data.subject_kinds.shop.attributes.jobs = {
+      type: 'list',
+      description: 'test',
+      values: ['cook', 'driver'],
+      suggested_for_owner: ['boss'],
+    };
+    expect(problemsWith(data).join(' ')).toMatch(/suggested_for_owner names "boss", which is not one of the attribute's values/);
+  });
+
+  it('rejects two suggestions on a choice, which takes one answer', () => {
+    const data = miniPack();
+    data.subject_kinds.shop.attributes.region = {
+      type: 'choice',
+      description: 'test',
+      values: ['north', 'south'],
+      suggested_for_owner: ['north', 'south'],
+    };
+    expect(problemsWith(data).join(' ')).toMatch(/can name only one answer/);
+  });
+
+  it('accepts one suggestion on a choice and several on a list', () => {
+    const data = miniPack();
+    data.subject_kinds.shop.attributes.region = { type: 'choice', description: 'test', values: ['north', 'south'], suggested_for_owner: ['north'] };
+    data.subject_kinds.shop.attributes.jobs = { type: 'list', description: 'test', values: ['cook', 'driver'], suggested_for_owner: ['cook', 'driver'] };
+    expect(problemsWith(data)).toEqual([]);
+  });
+});

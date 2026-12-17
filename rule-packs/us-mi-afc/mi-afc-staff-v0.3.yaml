@@ -80,6 +80,11 @@ subject_kinds:
           - medication_staff           # supervises residents taking medication
           - licensee_or_administrator  # holds the license or runs the home
           - transportation_driver      # drives residents (not direct care)
+        # Pre-ticked when the company's owner says they also work in their
+        # homes (owner's ask, Dec 16, 2026 ET). The person who starts the
+        # company is usually the licensee or administrator. Only a starting
+        # suggestion: they can change it before saving. No rule reads it.
+        suggested_for_owner: [licensee_or_administrator]
   home:
     description: One licensed AFC home.
     attributes:

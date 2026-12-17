@@ -168,3 +168,18 @@ test('summary: only fields marked summary, in pack order, skipping blanks', () =
   assert.deepEqual(summaryValues(HOME_ATTRS, { street_address: '1 Main St', city: 'Detroit', county: 'Wayne' }), ['Detroit', 'Wayne']);
   assert.deepEqual(summaryValues(HOME_ATTRS, { county: 'Wayne', city: '' }), ['Wayne']);
 });
+
+// The owner adding themself as staff (owner's ask, Dec 16, 2026 ET): the
+// pack's suggested_for_owner answers become the form's starting answers.
+test('ownerSuggestedValues pre-ticks only what the pack suggests and allows', async () => {
+  const { ownerSuggestedValues } = await import('../src/lib/pack-forms.ts');
+  const defs: Record<string, AttributeDef> = {
+    roles: { type: 'list', description: 'roles', values: ['direct_care_staff', 'licensee_or_administrator'], suggested_for_owner: ['licensee_or_administrator'] },
+    region: { type: 'choice', description: 'region', values: ['north', 'south'], suggested_for_owner: ['south'] },
+    // Not an allowed value: skipped rather than pre-ticked.
+    shift: { type: 'list', description: 'shift', values: ['day', 'night'], suggested_for_owner: ['weekend'] },
+    // No suggestion: left out, so the box starts empty.
+    beds: { type: 'number', description: 'beds' },
+  };
+  assert.deepEqual(ownerSuggestedValues(defs), { roles: ['licensee_or_administrator'], region: 'south' });
+});

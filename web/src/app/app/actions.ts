@@ -32,7 +32,16 @@ import { composeInviteEmail } from '@engine-src/invites/invite-email';
 import type { LoadedPack } from '@engine/index';
 import { getBrand } from '@/config/brand';
 import { companyPack } from '@/lib/data/compliance';
-import { ACTIVE_COMPANY_COOKIE, canEdit, getActiveMembership, getSession, type Membership, type Session } from '@/lib/data/workspace';
+import {
+  ACTIVE_COMPANY_COOKIE,
+  canEdit,
+  getActiveMembership,
+  getSession,
+  SELF_STAFF_SKIPPED,
+  selfAsStaffSkipped,
+  type Membership,
+  type Session,
+} from '@/lib/data/workspace';
 import { attributesFromForm, isIsoDateText, requiredProblems, timeZoneFor, type LinkTypeDef } from '@/lib/pack-forms';
 import { companyDetailsFromForm } from '@/lib/company-details';
 import { duplicateMessage, uniqueKeysFor, type UniqueKey } from '@/lib/unique-keys';
@@ -333,9 +342,115 @@ export async function switchCompany(form: FormData): Promise<void> {
 export async function addSubject(_prev: ActionState, form: FormData): Promise<ActionState> {
   const ctx = await editor();
   if ('error' in ctx) return ctx;
-  const { session, membership, pack } = ctx;
 
   const kind = text(form, 'kind');
+  const result = await createSubject(ctx, kind, form, null);
+  if ('error' in result) return result;
+
+  revalidatePath('/app', 'layout');
+  // Only the one fixed address '/app' is allowed here, never a typed one,
+  // so this can't be used to send someone to another site.
+  if (text(form, 'then') === 'overview') redirect('/app');
+  redirect(`${sectionPath(kind)}/${result.id}`);
+}
+
+/**
+ * addSelfAsStaff — the "Yes" answer to "Do you also work in your homes?"
+ * (owner's ask, Dec 16, 2026 ET). Adds the signed-in owner or admin as one
+ * of their own company's workers (the brand's inviteKind, e.g. a staff
+ * member), linked to their own login.
+ * Form fields: the same as adding a staff member (display_name, own_email,
+ * attr:*, linkset:* and link:*, event:*). The kind is NOT read from the
+ * form: it is always the brand's worker kind.
+ * On success, goes back to the Overview.
+ *
+ * WHY LINK THE LOGIN
+ *   Linking the record to their account (subjects.account_user_id, the
+ *   same link an invite makes) means "My documents" shows their own
+ *   requirements, and they can upload their own certificates, just like
+ *   any worker. It is only ever their OWN account: the id comes from the
+ *   checked sign-in token, never from the form.
+ *
+ * The same checks as any new staff member apply: the pack's required
+ * answers (at least one role and one home), no duplicates, a valid email.
+ */
+export async function addSelfAsStaff(_prev: ActionState, form: FormData): Promise<ActionState> {
+  const ctx = await editor();
+  if ('error' in ctx) return ctx;
+  const brandApp = getBrand().app;
+  if (!brandApp.selfAsStaff) return { error: 'This is not available here.' };
+  const kind = brandApp.inviteKind;
+
+  // One record per person per company. Archived ones count too: if the
+  // owner archived their own record, they can bring it back from the
+  // archive instead of making a second copy.
+  const { data: mine } = await ctx.session.supabase
+    .from('subjects')
+    .select('id')
+    .eq('company_id', ctx.membership.company_id)
+    .eq('kind', kind)
+    .eq('account_user_id', ctx.session.userId)
+    .limit(1);
+  if (mine && mine.length > 0) return { error: 'You already have your own record here. Open it from the list to make changes.' };
+
+  const result = await createSubject(ctx, kind, form, ctx.session.userId);
+  if ('error' in result) return result;
+
+  revalidatePath('/app', 'layout');
+  redirect('/app');
+}
+
+/**
+ * skipSelfAsStaff — the "No" answer to "Do you also work in your homes?".
+ * Takes the form (no fields needed). Remembers the answer for the active
+ * company and goes back to the Overview, so the question is not asked
+ * again. They can still add themself later from the Staff page.
+ *
+ * WHERE THE ANSWER IS KEPT
+ *   In the person's own sign-in profile (Supabase "user metadata"), as a
+ *   short list of company ids. That needs no database change, follows them
+ *   to every device, and is about them only. It is not a security setting:
+ *   the worst a tampered list can do is show or hide this one question.
+ *   The sign-in is then refreshed so the next page sees the new answer.
+ */
+export async function skipSelfAsStaff(): Promise<void> {
+  const session = await getSession();
+  const membership = await getActiveMembership(session);
+  if (!membership) redirect('/app');
+  const { data } = await session.supabase.auth.getUser();
+  const meta = (data.user?.user_metadata ?? {}) as Record<string, unknown>;
+  const skipped = selfAsStaffSkipped(meta);
+  if (!skipped.includes(membership.company_id)) {
+    // Keep the list short; 50 companies is far more than anyone needs.
+    const next = [...skipped, membership.company_id].slice(-50);
+    const { error } = await session.supabase.auth.updateUser({ data: { [SELF_STAFF_SKIPPED]: next } });
+    if (!error) await session.supabase.auth.refreshSession();
+  }
+  redirect('/app');
+}
+
+/**
+ * createSubject — the shared steps behind addSubject and addSelfAsStaff:
+ * checks the form against the pack, saves the record, its duplicate-check
+ * fingerprints, own email, links and dates.
+ *
+ * Takes:
+ *   ctx            the editor's session, company and pack (from editor())
+ *   kind           the kind of record (e.g. "home" or "person")
+ *   form           the submitted form
+ *   accountUserId  the login to link the record to: the signed-in person's
+ *                  own id for "add myself", or null for everyone else
+ *                  (they are linked later, by an invite they accept)
+ * Returns the new record's id, or a friendly error. If a step after the
+ * insert fails because of a duplicate, the half-made record is removed.
+ */
+async function createSubject(
+  ctx: { session: Session; membership: Membership; pack: LoadedPack },
+  kind: string,
+  form: FormData,
+  accountUserId: string | null,
+): Promise<{ id: string } | { error: string }> {
+  const { session, membership, pack } = ctx;
   const kindDef = pack.pack.subject_kinds[kind];
   if (!kindDef || !getBrand().app.sections.some((s) => s.kind === kind)) return { error: 'Unknown kind of record.' };
   const name = text(form, 'display_name').slice(0, 80);
@@ -365,6 +480,8 @@ export async function addSubject(_prev: ActionState, form: FormData): Promise<Ac
       // rule 8): the pack's zone, unless an answer picks another one (e.g.
       // a Michigan home in Gogebic County is on Central time).
       time_zone: timeZoneFor(kindDef.attributes, attributes, pack.pack.pack.time_zone) ?? pack.pack.pack.time_zone,
+      // Only set for "add myself" (see addSelfAsStaff); otherwise empty.
+      ...(accountUserId ? { account_user_id: accountUserId } : {}),
     })
     .select('id')
     .single();
@@ -400,12 +517,7 @@ export async function addSubject(_prev: ActionState, form: FormData): Promise<Ac
       time_zone: pack.pack.pack.time_zone,
     });
   }
-
-  revalidatePath('/app', 'layout');
-  // Only the one fixed address '/app' is allowed here, never a typed one,
-  // so this can't be used to send someone to another site.
-  if (text(form, 'then') === 'overview') redirect('/app');
-  redirect(`${sectionPath(kind)}/${created.id}`);
+  return { id: created.id as string };
 }
 
 /**

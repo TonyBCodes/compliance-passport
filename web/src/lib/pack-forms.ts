@@ -21,6 +21,8 @@ export interface AttributeDef {
   summary?: boolean;
   /** For a choice: answer -> IANA time zone the record is then in. */
   time_zone_by_value?: Record<string, string>;
+  /** Answers to pre-tick when the company's owner adds themself (e.g. licensee or administrator). */
+  suggested_for_owner?: string[];
 }
 
 /** One link type as a rule pack declares it (same shape as the engine's link type). */
@@ -225,4 +227,29 @@ export function requiredProblems(
 function humanName(name: string, singular: boolean): string {
   const words = name.replace(/_/g, ' ');
   return singular && words.endsWith('s') ? words.slice(0, -1) : words;
+}
+
+/**
+ * ownerSuggestedValues — takes the pack's attribute definitions for one
+ * kind of record (e.g. staff), returns starting answers for the form a
+ * company's owner fills in about themself: each choice or list attribute
+ * that has "suggested_for_owner" gets those answers (a choice gets its one
+ * answer as text, a list gets the whole list). Other attributes are left
+ * out, so their boxes start empty as usual.
+ *
+ * Why: the person who starts a Michigan AFC company is usually the
+ * licensee or administrator (owner's ask, Dec 16, 2026 ET), but which
+ * answer fits an owner is pack data (house rule 3), not something this
+ * code knows. Suggestions that are not allowed values are skipped, so a
+ * bad pack can never pre-tick something the save step would throw away.
+ */
+export function ownerSuggestedValues(defs: Record<string, AttributeDef>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [name, def] of Object.entries(defs)) {
+    const allowed = (def.suggested_for_owner ?? []).filter((v) => def.values?.includes(v));
+    if (allowed.length === 0) continue;
+    if (def.type === 'list') out[name] = allowed;
+    else if (def.type === 'choice') out[name] = allowed[0];
+  }
+  return out;
 }

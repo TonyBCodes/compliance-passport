@@ -168,6 +168,27 @@ function crossCheck(pack: RulePack): string[] {
     }
   }
 
+  // suggested_for_owner: only on "choice" or "list" attributes, every
+  // suggestion must be one of the attribute's values, and a "choice" (one
+  // answer only) can suggest just one. A typo here would pre-tick nothing,
+  // or a value the save step then throws away, without anyone noticing.
+  for (const [kindId, kind] of Object.entries(kinds)) {
+    for (const [attrId, attr] of Object.entries(kind.attributes)) {
+      if (!attr.suggested_for_owner) continue;
+      const at = `subject kind "${kindId}" attribute "${attrId}": suggested_for_owner`;
+      if (attr.type !== 'choice' && attr.type !== 'list') {
+        problems.push(`${at} only works on a "choice" or "list" attribute`);
+        continue;
+      }
+      if (attr.type === 'choice' && attr.suggested_for_owner.length > 1) {
+        problems.push(`${at} can name only one answer, because a "choice" takes one answer`);
+      }
+      for (const value of attr.suggested_for_owner) {
+        if (!attr.values?.includes(value)) problems.push(`${at} names "${value}", which is not one of the attribute's values`);
+      }
+    }
+  }
+
   // unique_by: ids must not repeat within a kind, and every attribute a
   // rule names must be declared on that kind.
   for (const [kindId, kind] of Object.entries(kinds)) {

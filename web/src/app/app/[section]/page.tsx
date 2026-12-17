@@ -16,6 +16,7 @@ import { ATTENTION_STATUSES, humanize, worstStatus } from '@/lib/format';
 import { sectionByKind, sectionByPath } from '@/lib/sections';
 import { ActionForm } from '@/components/app/ActionForm';
 import { AttributeInputs } from '@/components/app/AttributeInputs';
+import { LinkInputs } from '@/components/app/LinkInputs';
 import { StatusBadge } from '@/components/app/StatusBadge';
 import { SubmitButton } from '@/components/app/SubmitButton';
 import { Card, EmptyState, Field, inputClass, Notice, PageHeader } from '@/components/app/ui';
@@ -50,6 +51,13 @@ export default async function SectionPage({
   // and link types that point at it (e.g. homes have staff who work there).
   const outgoing = Object.entries(pack.link_types).filter(([, d]) => d.from === section.kind);
   const incoming = Object.entries(pack.link_types).filter(([, d]) => d.to === section.kind);
+  // Offer "add yourself" on the workers' list (e.g. Staff) when this brand
+  // asks the question and the person has no record of their own here yet.
+  const brandApp = getBrand().app;
+  const offerSelf =
+    Boolean(brandApp.selfAsStaff) &&
+    section.kind === brandApp.inviteKind &&
+    !snapshot.subjects.some((s) => s.kind === section.kind && s.account_user_id === session.userId);
   // Events to ask for when adding one (e.g. the hire date).
   const events = Object.entries(pack.events).filter(([, d]) => d.subject_kind === section.kind);
 
@@ -80,6 +88,22 @@ export default async function SectionPage({
         }
       />
 
+      {/* The person signed in works in the homes too, but has no staff
+          record of their own yet (e.g. they answered "No" at first
+          sign-in, or set up the company before the question existed).
+          Archived records count, so someone who left is not asked again. */}
+      {editable && !showArchived && offerSelf ? (
+        <div className="mb-6">
+          <Notice tone="info">
+            {getBrand().app.selfAsStaff!.question}{' '}
+            <Link className="font-medium underline" href="/app?step=me">
+              Add yourself as a {section.singular.toLowerCase()}
+            </Link>{' '}
+            so your own trainings are tracked too.
+          </Notice>
+        </div>
+      ) : null}
+
       {editable && !showArchived && kindDef ? (
         <details className="group mb-6 rounded-2xl border border-slate-900/5 bg-white shadow-sm" open={rows.length === 0}>
           <summary className="flex cursor-pointer list-none items-center gap-2 px-5 py-4 font-semibold">
@@ -97,40 +121,7 @@ export default async function SectionPage({
               </Field>
             ) : null}
             <AttributeInputs defs={kindDef.attributes} />
-            {outgoing.map(([linkType, def]) => {
-              const targets = snapshot.subjects.filter((t) => t.kind === def.to && !t.archived_at);
-              const targetSection = sectionByKind(def.to);
-              return (
-                <fieldset key={linkType}>
-                  <input type="hidden" name={`linkset:${linkType}`} value="1" />
-                  <legend className="text-sm font-medium text-slate-700">
-                    {humanize(linkType)}
-                    {/* The pack can say every record must link to at least one (e.g. staff work at a home). */}
-                    {def.required ? <span className="ml-1 font-normal text-rose-600">(pick at least one)</span> : null}
-                  </legend>
-                  <p className="text-xs text-slate-500">{def.description}</p>
-                  {targets.length === 0 ? (
-                    <p className="mt-1 text-sm text-slate-500">
-                      No {targetSection?.label.toLowerCase() ?? def.to} yet.{' '}
-                      {targetSection ? (
-                        <Link className="text-brand hover:underline" href={`/app/${targetSection.path}`}>
-                          Add one first
-                        </Link>
-                      ) : null}
-                    </p>
-                  ) : (
-                    <div className="mt-2 grid gap-1.5 sm:grid-cols-2">
-                      {targets.map((t) => (
-                        <label key={t.id} className="flex items-center gap-2 text-sm">
-                          <input type="checkbox" name={`link:${linkType}`} value={t.id} className="size-4 rounded border-slate-300 text-brand" />
-                          {t.display_name}
-                        </label>
-                      ))}
-                    </div>
-                  )}
-                </fieldset>
-              );
-            })}
+            <LinkInputs linkTypes={outgoing} targets={snapshot.subjects} />
             {events.length > 0 ? (
               <div className="grid gap-4 sm:grid-cols-2">
                 {events.slice(0, 2).map(([eventType, def]) => (

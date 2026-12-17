@@ -323,6 +323,14 @@ const attributeSchema = z.strictObject({
   // Why it lives in the pack: which places use which zone is a fact about
   // a place, i.e. data (house rule 3), not something to hard-code.
   time_zone_by_value: z.record(z.string(), ianaZone).optional(),
+  // suggested_for_owner (choice and list attributes only): answers the app
+  // ticks in advance when the person who runs the company adds themself as
+  // a record of this kind, e.g. "licensee_or_administrator" for a Michigan
+  // AFC owner who also works in their homes (owner's ask, Dec 16, 2026 ET).
+  // Only a starting suggestion: the person can untick it before saving,
+  // and no rule ever reads it. It lives in the pack because which answer
+  // fits an owner differs by industry (house rule 3).
+  suggested_for_owner: z.array(z.string()).min(1).optional(),
 });
 export type AttributeDefinition = z.infer<typeof attributeSchema>;
 

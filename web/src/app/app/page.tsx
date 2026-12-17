@@ -8,6 +8,11 @@
  *      (the brand's first "places" section) gets the "Tell us about your
  *      first home" step: where it is, from the rule pack's home fields
  *      (owner's ask, Dec 16, 2026: location comes first at first sign-in).
+ *      Then, once, "Do you also work in your homes?" (owner's ask, Dec 16,
+ *      2026 ET): a yes adds them as a staff member linked to their own
+ *      login; a no is remembered and the question is not asked again.
+ *      /app?step=me shows that question again on purpose (the Staff page
+ *      links to it for anyone who said no and changed their mind).
  *   2. A worker who is only linked to their own record: sends them to
  *      /app/me ("My documents").
  *   3. Someone with neither: the one-step company setup.
@@ -32,7 +37,9 @@ import { ActionForm } from '@/components/app/ActionForm';
 import { SubmitButton } from '@/components/app/SubmitButton';
 import { AttributeInputs } from '@/components/app/AttributeInputs';
 import { CompanyDetailsFields } from '@/components/app/CompanyDetailsFields';
-import { addSubject, createCompany } from './actions';
+import { LinkInputs, type LinkTarget } from '@/components/app/LinkInputs';
+import { ownerSuggestedValues } from '@/lib/pack-forms';
+import { addSelfAsStaff, addSubject, createCompany, skipSelfAsStaff } from './actions';
 
 /** How far ahead "Coming up" looks, in days. */
 const COMING_UP_DAYS = 60;
@@ -40,8 +47,12 @@ const COMING_UP_DAYS = 60;
 /** Severity numbers by status, for sorting. */
 const SEVERITY = Object.fromEntries(Object.entries(STATUS_INFO).map(([k, v]) => [k, v.severity]));
 
-/** AppHome — takes nothing, returns the right first page for the visitor. */
-export default async function AppHome() {
+/**
+ * AppHome — takes the address's query (?step=me asks "Do you also work in
+ * your homes?" again), returns the right first page for the visitor.
+ */
+export default async function AppHome({ searchParams }: { searchParams: Promise<{ step?: string }> }) {
+  const askAgain = (await searchParams).step === 'me';
   // Just signed up from an invite link? Finish linking the account first.
   if ((await cookies()).get(INVITE_COOKIE)) redirect('/join/finish');
 
@@ -71,6 +82,18 @@ export default async function AppHome() {
   const placeKind = places ? snapshot.pack.pack.subject_kinds[places.kind] : undefined;
   if (places && placeKind && canEdit(membership.role) && !snapshot.subjects.some((s) => s.kind === places.kind)) {
     return <FirstPlaceStep pack={snapshot.pack} sectionKind={places.kind} />;
+  }
+
+  // Step 3: "Do you also work in your homes?" Asked once, of owners and
+  // admins who have no worker record of their own here yet (archived ones
+  // count, so someone who archived themself is not asked again). Brands
+  // without the question (e.g. food trucks) skip it.
+  const personKind = brand.app.inviteKind;
+  const personDef = snapshot.pack.pack.subject_kinds[personKind];
+  const hasOwnRecord = snapshot.subjects.some((s) => s.kind === personKind && s.account_user_id === session.userId);
+  const answeredNo = session.selfAsStaffSkipped.includes(membership.company_id);
+  if (brand.app.selfAsStaff && personDef && canEdit(membership.role) && !hasOwnRecord && (askAgain || !answeredNo)) {
+    return <SelfAsStaffStep pack={snapshot.pack} subjects={snapshot.subjects} email={session.email} />;
   }
 
   // Records saved before a field became required (e.g. homes added before
@@ -265,8 +288,9 @@ function CompanySetup({ defaultName }: { defaultName: string }) {
   const brand = getBrand();
   return (
     <div className="mx-auto max-w-lg py-10">
-      {/* Step 2 is FirstPlaceStep (below): where the first home is. */}
-      <p className="text-sm font-medium text-brand">Step 1 of 2</p>
+      {/* Step 2 is FirstPlaceStep (below): where the first home is. Step 3
+          is SelfAsStaffStep: "Do you also work in your homes?" */}
+      <p className="text-sm font-medium text-brand">Step 1 of {setupSteps()}</p>
       <h1 className="mt-1 text-3xl font-semibold tracking-tight">Welcome to {brand.name}</h1>
       <p className="mt-2 text-slate-600">
         First, name your company. You will be its owner, and you can add {brand.app.sections.map((s) => s.label.toLowerCase()).join(' and ')} next.
@@ -349,7 +373,7 @@ function FirstPlaceStep({ pack, sectionKind }: { pack: LoadedPack; sectionKind: 
   const events = Object.entries(pack.pack.events).filter(([, d]) => d.subject_kind === sectionKind);
   return (
     <div className="mx-auto max-w-lg py-10">
-      <p className="text-sm font-medium text-brand">Step 2 of 2</p>
+      <p className="text-sm font-medium text-brand">Step 2 of {setupSteps()}</p>
       <h1 className="mt-1 text-3xl font-semibold tracking-tight">Tell us about your first {noun}</h1>
       <p className="mt-2 text-slate-600">
         Where it is comes first. {brand.name} uses it to show which {noun} each record belongs to, and to work out dates in the {noun}&apos;s own time
@@ -371,6 +395,89 @@ function FirstPlaceStep({ pack, sectionKind }: { pack: LoadedPack; sectionKind: 
           <SubmitButton busy="Saving…">Save and continue</SubmitButton>
         </ActionForm>
       </Card>
+    </div>
+  );
+}
+
+/**
+ * setupSteps — takes nothing, returns how many first sign-in steps this
+ * brand has: 3 when it asks "Do you also work in your homes?", else 2.
+ * Used for the "Step 1 of 3" labels.
+ */
+function setupSteps(): number {
+  return getBrand().app.selfAsStaff ? 3 : 2;
+}
+
+/**
+ * SelfAsStaffStep — "Do you also work in your homes?" (step 3 of 3, owner's
+ * ask, Dec 16, 2026 ET).
+ *
+ * Takes the company's pack, its records (to offer the homes to tick) and
+ * the signed-in person's email (to fill in their Email box). Returns two
+ * answers:
+ *   - Yes: a short "add yourself" form, the same fields as adding any
+ *     staff member, with starting answers from the pack's
+ *     suggested_for_owner (e.g. "Licensee or administrator" ticked) and,
+ *     when the company has only one home, that home ticked. Saving runs
+ *     addSelfAsStaff, which links the record to their own login.
+ *   - No: skipSelfAsStaff remembers the answer and goes to the Overview.
+ * The pack's required answers still apply (house rule 3): the person can
+ * untick the suggested role, but must keep at least one role and one home.
+ */
+function SelfAsStaffStep({ pack, subjects, email }: { pack: LoadedPack; subjects: LinkTarget[]; email: string }) {
+  const brand = getBrand();
+  const question = brand.app.selfAsStaff!;
+  const personKind = brand.app.inviteKind;
+  const section = sectionByKind(personKind);
+  const kindDef = pack.pack.subject_kinds[personKind]!;
+  const noun = section?.singular.toLowerCase() ?? 'record';
+  // Links this kind of record has (e.g. works at a home), and the homes.
+  const linkTypes = Object.entries(pack.pack.link_types).filter(([, d]) => d.from === personKind);
+  // Tick the home for them when there is only one to pick from.
+  const preTicked = new Set<string>();
+  for (const [, def] of linkTypes) {
+    const current = subjects.filter((t) => t.kind === def.to && !t.archived_at);
+    if (current.length === 1) preTicked.add(current[0]!.id);
+  }
+  // Dates the pack records for this kind (e.g. hire date), at most two.
+  const events = Object.entries(pack.pack.events).filter(([, d]) => d.subject_kind === personKind).slice(0, 2);
+  return (
+    <div className="mx-auto max-w-lg py-10">
+      <p className="text-sm font-medium text-brand">Step 3 of 3</p>
+      <h1 className="mt-1 text-3xl font-semibold tracking-tight">{question.question}</h1>
+      <p className="mt-2 text-slate-600">{question.why}</p>
+
+      <Card className="mt-8 p-6">
+        <h2 className="font-semibold">Yes, add me as a {noun}</h2>
+        <p className="mt-1 text-sm text-slate-500">
+          Your record is linked to this login, so you will also see your own documents under My documents. Change anything below before saving.
+        </p>
+        <ActionForm action={addSelfAsStaff} className="mt-5 space-y-5">
+          <Field label="Your name" hint="As your staff will recognize it. Not a legal name field.">
+            <input name="display_name" required maxLength={80} placeholder={section?.namePlaceholder} className={inputClass} />
+          </Field>
+          <Field label="Email (optional)" hint="Where your own renewal reminders go. Filled in with the email you signed in with.">
+            <input type="email" name="own_email" maxLength={254} defaultValue={email} className={inputClass} />
+          </Field>
+          <AttributeInputs defs={kindDef.attributes} values={ownerSuggestedValues(kindDef.attributes)} />
+          <LinkInputs linkTypes={linkTypes} targets={subjects} preTicked={preTicked} />
+          {events.map(([eventType, def]) => (
+            <Field key={eventType} label={`${humanize(eventType)} date (optional)`} hint={def.description}>
+              <input type="date" name={`event:${eventType}`} className={inputClass} />
+            </Field>
+          ))}
+          <SubmitButton busy="Saving…">Add me and continue</SubmitButton>
+        </ActionForm>
+      </Card>
+
+      {/* A plain form (no message to show), so it works even before the
+          page's scripts have loaded. */}
+      <form action={skipSelfAsStaff} className="mt-4 text-center">
+        <button type="submit" className="text-sm font-medium text-slate-600 hover:text-slate-900 hover:underline">
+          No, I don&apos;t work in the {brand.app.sections[0]?.label.toLowerCase() ?? 'locations'}. Skip this.
+        </button>
+        <p className="mt-1 text-xs text-slate-500">You can add yourself later from the {section?.label ?? 'staff'} page.</p>
+      </form>
     </div>
   );
 }
