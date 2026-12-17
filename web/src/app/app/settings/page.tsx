@@ -14,7 +14,8 @@ import { Card, CardHeader, EmptyState, inputClass, Notice, PageHeader } from '@/
 import { getBrand } from '@/config/brand';
 import { COMPANY_DETAIL_COLUMNS, type CompanyDetails } from '@/lib/company-details';
 import { CompanyDetailsFields } from '@/components/app/CompanyDetailsFields';
-import { addContact, removeContact, renameCompany, saveCompanyDetails, switchCompany } from '../actions';
+import { addContact, renameCompany, saveCompanyDetails, switchCompany } from '../actions';
+import { ContactList } from '@/components/app/ContactList';
 
 /** SettingsPage — takes nothing, returns the settings page for the active company. */
 export default async function SettingsPage() {
@@ -27,7 +28,7 @@ export default async function SettingsPage() {
 
   const [members, contacts, detailsRow] = await Promise.all([
     session.supabase.from('company_members').select('user_id, role, created_at').eq('company_id', membership.company_id).order('created_at'),
-    session.supabase.from('notification_contacts').select('id, address, channel').eq('company_id', membership.company_id).is('subject_id', null),
+    session.supabase.from('notification_contacts').select('id, address, channel, confirmed_at, opted_out_at').eq('company_id', membership.company_id).is('subject_id', null),
     // The optional company details (legal name, phone, mailing address...).
     session.supabase.from('companies').select(COMPANY_DETAIL_COLUMNS).eq('id', membership.company_id).maybeSingle(),
   ]);
@@ -122,24 +123,17 @@ export default async function SettingsPage() {
           <CardHeader title="Company reminder emails" description="These addresses hear about every renewal in the company (for example the office)." />
           <div className="space-y-3 p-5 text-sm">
             {(contacts.data ?? []).length === 0 ? <p className="text-slate-500">None yet.</p> : null}
-            {(contacts.data ?? []).map((c) => (
-              <div key={c.id} className="flex items-center justify-between gap-2">
-                <span>{c.address}</span>
-                {editable ? (
-                  <form action={removeContact}>
-                    <input type="hidden" name="contact_id" value={c.id} />
-                    <button className="text-xs text-slate-400 hover:text-rose-600">Remove</button>
-                  </form>
-                ) : null}
-              </div>
-            ))}
+            <ContactList contacts={contacts.data ?? []} editable={editable} />
             {editable ? (
               <ActionForm action={addContact} className="flex gap-2">
                 <input type="email" name="email" required placeholder="office@example.com" className={inputClass} aria-label="Email" />
                 <SubmitButton variant="quiet">Add</SubmitButton>
               </ActionForm>
             ) : null}
-            <p className="text-xs text-slate-500">Reminders go out at 30, 14, 7 and 1 days before, and on the day something lapses, once the daily reminder job is switched on.</p>
+            <p className="text-xs text-slate-500">
+              Each address gets one email a day listing what is due: 30, 14, 7 and 1 days before, and on the day something lapses, sent in the
+              morning in each home&rsquo;s time zone. An address that is not one of your company&rsquo;s logins must confirm first; we email it a link.
+            </p>
           </div>
         </Card>
 

@@ -41,6 +41,17 @@ const TENANT_TABLES = [
   'subject_unique_keys',
 ] as const;
 
+/**
+ * Tables that hold a company_id but are for our server ALONE: nobody signed
+ * in may read them, not even the company's own owner. Each is checked below
+ * to show nothing at all to a signed-in owner, a viewer or a visitor.
+ */
+const SERVER_ONLY_TABLES = [
+  // Reminder caps and stop list (20261223000000_reminder_caps_and_confirmed_contacts.sql)
+  'email_sends',
+  'email_suppressions',
+] as const;
+
 // Fixed ids make failures easy to read.
 const USER_A = '00000000-0000-0000-0000-00000000000a';
 const USER_B = '00000000-0000-0000-0000-00000000000b';
@@ -142,6 +153,9 @@ async function seedCompany(userId: string, name: string): Promise<{ company: str
     doc!.id,
     userId,
   ]);
+  // Reminder caps and stop list: written only by the server's functions.
+  await rows(`select public.reserve_email_send($1, 'office@example.com', 'reminder')`, [company]);
+  await rows(`select public.stop_contact_emails($1, 'stopped')`, [contact!.id]);
   return { company: company!, subject: person!.id };
 }
 
@@ -185,6 +199,21 @@ describe('row-level security: one company cannot see another', () => {
       const theirs = await rows<{ n: number }>(`select count(*)::int as n from ${table} where company_id = $1`, [companyB]);
       expect(mine[0]!.n).toBeGreaterThan(0);
       expect(theirs[0]!.n).toBe(0);
+    });
+  }
+
+  for (const table of SERVER_ONLY_TABLES) {
+    it(`${table}: holds rows, but no owner, viewer or visitor can read or write any`, async () => {
+      await asAdmin();
+      const all = await rows<{ n: number }>(`select count(*)::int as n from ${table}`);
+      expect(all[0]!.n).toBeGreaterThan(0);
+      for (const who of [USER_A, VIEWER_A]) {
+        await asUser(who);
+        await expect(rows(`select count(*) from ${table}`)).rejects.toThrow(/permission denied/);
+        await expect(rows(`delete from ${table}`)).rejects.toThrow(/permission denied/);
+      }
+      await asAnon();
+      await expect(rows(`select count(*) from ${table}`)).rejects.toThrow(/permission denied/);
     });
   }
 
@@ -313,7 +342,7 @@ describe('the schema follows the house rules', () => {
                       and col.column_name = 'company_id')`);
     for (const t of tables) {
       expect(t.rls, `RLS is off on ${t.table_name}`).toBe(true);
-      expect(TENANT_TABLES as readonly string[], `${t.table_name} is not in TENANT_TABLES`).toContain(t.table_name);
+      expect([...TENANT_TABLES, ...SERVER_ONLY_TABLES] as readonly string[], `${t.table_name} is not in TENANT_TABLES or SERVER_ONLY_TABLES`).toContain(t.table_name);
     }
   });
 

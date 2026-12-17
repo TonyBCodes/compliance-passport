@@ -385,6 +385,14 @@ const linkTypeSchema = z.strictObject({
   // "to" record before the app saves it (e.g. every staff member must work
   // at at least one home). Like attribute "required", a data-entry rule.
   required: z.boolean().default(false),
+  // time_zone_from_target: true means a "from" record keeps the clock of
+  // the record it links to. Example: a Michigan staff member works at a
+  // home, and the home's county decides its time zone (Gogebic County is
+  // on Central time). So the staff member's "today" and the 9:30 AM
+  // reminder time follow the home, not the pack's default zone.
+  // It lives in the pack because which link carries a place's clock is a
+  // fact about the industry (house rule 3); see src/engine/subject-zone.ts.
+  time_zone_from_target: z.boolean().default(false),
 });
 
 // ---------------------------------------------------------------------------

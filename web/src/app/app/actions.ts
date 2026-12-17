@@ -47,6 +47,7 @@ import { companyDetailsFromForm } from '@/lib/company-details';
 import { duplicateMessage, uniqueKeysFor, type UniqueKey } from '@/lib/unique-keys';
 import { documentServices, documentSetup, ReviewRepository } from '@/lib/server/documents';
 import { emailSender } from '@/lib/server/email';
+import { sendContactConfirmation } from '@/lib/server/reminders';
 import type { ActionState } from './action-state';
 
 /** How long an invite link works. */
@@ -156,8 +157,8 @@ function ownEmailFromForm(form: FormData): { email: string } | { error: string }
 
 /**
  * saveOwnEmail — sets (or clears) the person's own email on a record.
- * Takes: the session, company, record id, the email ('' = remove it) and
- * the time zone for reminders. Returns an error message, or null.
+ * Takes: the session, company, record id and the email ('' = remove it).
+ * Returns an error message, or null.
  *
  * WHERE IT IS KEPT
  *   As one of the record's reminder contacts, marked is_subject_self (see
@@ -174,7 +175,7 @@ function ownEmailFromForm(form: FormData): { email: string } | { error: string }
  *   - a new address: the old own email row is changed to the new address
  *     (keeping its id keeps the "already sent" history), or a row is added.
  */
-async function saveOwnEmail(session: Session, companyId: string, subjectId: string, email: string, timeZone: string): Promise<string | null> {
+async function saveOwnEmail(session: Session, companyId: string, subjectId: string, email: string): Promise<string | null> {
   const { data: existing, error: readError } = await session.supabase
     .from('notification_contacts')
     .select('id, address, is_subject_self')
@@ -213,7 +214,7 @@ async function saveOwnEmail(session: Session, companyId: string, subjectId: stri
     subject_id: subjectId,
     channel: 'email',
     address: email,
-    time_zone: timeZone,
+    // No time zone: reminders follow the home's zone (src/engine/subject-zone.ts).
     is_subject_self: true,
   });
   return error ? friendly(error.message) : null;
@@ -505,7 +506,7 @@ async function createSubject(
   }
 
   if (own.email) {
-    const emailError = await saveOwnEmail(session, membership.company_id, created.id, own.email, pack.pack.pack.time_zone);
+    const emailError = await saveOwnEmail(session, membership.company_id, created.id, own.email);
     if (emailError) return { error: emailError };
   }
 
@@ -669,7 +670,7 @@ export async function updateSubject(_prev: ActionState, form: FormData): Promise
   if (linkError) return { error: linkError };
 
   if (own) {
-    const emailError = await saveOwnEmail(session, membership.company_id, subject.id, own.email, subject.time_zone);
+    const emailError = await saveOwnEmail(session, membership.company_id, subject.id, own.email);
     if (emailError) return { error: emailError };
   }
 
@@ -1036,22 +1037,58 @@ export async function rejectDocument(_prev: ActionState, form: FormData): Promis
  * (subject_id set, e.g. the worker themself) or for the whole company
  * (e.g. the office). Text messages come later, with a consent step (US law).
  * Form fields: email, subject_id (optional).
+ *
+ * CONFIRMATION (owner's rule, Dec 16, 2026 ET)
+ *   The database decides whether the new address starts confirmed (a
+ *   company login's email does). Any other address is sent a "please
+ *   confirm" email straight away, and gets no reminders until its owner
+ *   clicks "Yes". Reminders now follow each home's time zone, so no time
+ *   zone is saved on the contact.
  */
 export async function addContact(_prev: ActionState, form: FormData): Promise<ActionState> {
   const ctx = await editor();
   if ('error' in ctx) return ctx;
-  const { session, membership, pack } = ctx;
+  const { session, membership } = ctx;
   const email = text(form, 'email').toLowerCase();
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return { error: 'Please enter a valid email address.' };
   const subjectId = text(form, 'subject_id') || null;
   if (subjectId && !(await loadSubject(session, membership.company_id, subjectId))) return { error: 'Record not found.' };
 
-  const { error } = await session.supabase
+  const { data, error } = await session.supabase
     .from('notification_contacts')
-    .insert({ company_id: membership.company_id, subject_id: subjectId, channel: 'email', address: email, time_zone: pack.pack.pack.time_zone });
-  if (error) return { error: friendly(error.message) };
+    .insert({ company_id: membership.company_id, subject_id: subjectId, channel: 'email', address: email })
+    .select('id, confirmed_at, opted_out_at')
+    .single();
+  if (error || !data) return { error: friendly(error?.message ?? '') };
   revalidatePath('/app', 'layout');
-  return { message: 'Reminder email added.' };
+  if (data.opted_out_at) return { message: 'Saved, but this address asked not to get your reminders, so none will be sent to it.' };
+  if (data.confirmed_at) return { message: 'Reminder email added.' };
+
+  const result = await sendContactConfirmation(data.id as string);
+  return result.sent
+    ? { message: 'Added. We emailed this address a link to confirm; reminders start once they click it.' }
+    : { message: `Added, but it needs confirming before reminders go out. ${result.message}` };
+}
+
+/**
+ * resendConfirmation — emails an unconfirmed address its confirmation link
+ * again. Form fields: contact_id. Owners and admins only; the database's
+ * daily caps (2 per address, 25 per company) still apply.
+ */
+export async function resendConfirmation(_prev: ActionState, form: FormData): Promise<ActionState> {
+  const ctx = await editor();
+  if ('error' in ctx) return ctx;
+  // Read through the person's own connection first: row-level security
+  // proves the contact belongs to a company they may manage.
+  const { data: contact } = await ctx.session.supabase
+    .from('notification_contacts')
+    .select('id')
+    .eq('company_id', ctx.membership.company_id)
+    .eq('id', text(form, 'contact_id'))
+    .maybeSingle();
+  if (!contact) return { error: 'Contact not found.' };
+  const result = await sendContactConfirmation(contact.id as string);
+  return result.sent ? { message: 'Confirmation email sent.' } : { error: result.message };
 }
 
 /** removeContact — deletes a reminder contact. Form fields: contact_id. */

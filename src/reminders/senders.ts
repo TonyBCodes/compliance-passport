@@ -37,6 +37,12 @@ export interface OutgoingEmail {
   html: string;
   /** Same key = same email: protects against double sends on retry. */
   idempotencyKey: string;
+  /**
+   * Extra email headers, e.g. List-Unsubscribe, which lets Gmail and
+   * others show their own "Unsubscribe" button (they expect it on regular
+   * automated email).
+   */
+  headers?: Record<string, string>;
 }
 
 /** One outgoing text message. */
@@ -87,7 +93,14 @@ export class ResendEmailSender implements EmailSender {
         // Resend keeps idempotency keys for 24 hours and allows up to 256 characters.
         'Idempotency-Key': email.idempotencyKey.slice(0, 256),
       },
-      body: JSON.stringify({ from: this.from, to: [email.to], subject: email.subject, text: email.text, html: email.html }),
+      body: JSON.stringify({
+        from: this.from,
+        to: [email.to],
+        subject: email.subject,
+        text: email.text,
+        html: email.html,
+        ...(email.headers ? { headers: email.headers } : {}),
+      }),
     });
     if (!res.ok) throw new SendError('resend', res.status);
     const json = (await res.json()) as { id?: unknown };

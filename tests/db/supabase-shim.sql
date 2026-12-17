@@ -12,8 +12,13 @@
 -- =============================================================================
 create role anon nologin;
 create role authenticated nologin;
+-- The server's own role. Real Supabase has it; our migrations grant it
+-- EXECUTE on server-only functions.
+create role service_role nologin bypassrls;
 create schema auth;
-create table auth.users (id uuid primary key);
+-- email: real Supabase keeps each login's email here; the reminder
+-- contact guard (20261223000000) compares addresses against it.
+create table auth.users (id uuid primary key, email text);
 create function auth.uid() returns uuid language sql stable as $$
   select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid
 $$;

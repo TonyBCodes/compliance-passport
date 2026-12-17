@@ -18,3 +18,4 @@ export {
 } from './rule-pack/loader.js';
 export { evaluate, STATUS_SEVERITY } from './evaluator/evaluate.js';
 export { evaluateCondition, resolveFact } from './evaluator/conditions.js';
+export { effectiveTimeZone, type ZoneSubject, type ZoneLink } from './subject-zone.js';
