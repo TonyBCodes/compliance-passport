@@ -12,17 +12,24 @@ export const metadata: Metadata = { title: 'Create your account' };
 
 /**
  * SignupPage — takes the address's query (?invited=1 when a worker came
- * from an invite link), returns the sign-up page. Invited workers do not
- * need the company field: their employer's company already exists.
+ * from an invite link, ?invited=team when an owner invited them as an
+ * admin or viewer), returns the sign-up page. Invited people do not need
+ * the company field: the company already exists.
  */
 export default async function SignupPage({ searchParams }: { searchParams: Promise<{ invited?: string }> }) {
-  const invited = (await searchParams).invited === '1';
+  const invitedAs = (await searchParams).invited;
+  const team = invitedAs === 'team';
+  const invited = invitedAs === '1' || team;
   return (
     <AuthShell
       title={invited ? 'You were invited' : 'Create your account'}
       subtitle={
         <>
-          {invited ? 'Create an account to see and upload your own documents. ' : null}
+          {team
+            ? 'Create an account with the email address the invite was sent to, and you will join the team. '
+            : invited
+              ? 'Create an account to see and upload your own documents. '
+              : null}
           Already have one? <Link href="/login" className="font-medium text-brand hover:underline">Log in</Link>
         </>
       }

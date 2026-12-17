@@ -17,7 +17,10 @@
  *      /app/me ("My documents").
  *   3. Someone with neither: the one-step company setup.
  * A worker who just opened an invite link (and then signed up) is sent to
- * /join/finish first, which links their account.
+ * /join/finish first, which links their account. Someone who opened a TEAM
+ * invite link (an owner invited them as admin or viewer) is sent to
+ * /join/team/finish, which adds them to the company; they come back here
+ * with ?joined=1, or with ?team_invite=wrong_email|invalid and a note.
  */
 import Link from 'next/link';
 import { cookies } from 'next/headers';
@@ -30,7 +33,7 @@ import { requiredProblems, type LinkTypeDef } from '@/lib/pack-forms';
 import { sectionByKind, subjectHref } from '@/lib/sections';
 import type { LoadedPack } from '@engine/index';
 import { ATTENTION_STATUSES, formatDate, humanize, relativeDays, STATUS_INFO } from '@/lib/format';
-import { INVITE_COOKIE } from '@/lib/invite';
+import { INVITE_COOKIE, TEAM_INVITE_COOKIE } from '@/lib/invite';
 import { Card, CardHeader, EmptyState, Field, inputClass, Notice, PageHeader } from '@/components/app/ui';
 import { StatusBadge } from '@/components/app/StatusBadge';
 import { ActionForm } from '@/components/app/ActionForm';
@@ -39,7 +42,7 @@ import { AttributeInputs } from '@/components/app/AttributeInputs';
 import { CompanyDetailsFields } from '@/components/app/CompanyDetailsFields';
 import { LinkInputs, type LinkTarget } from '@/components/app/LinkInputs';
 import { ownerSuggestedValues } from '@/lib/pack-forms';
-import { addSelfAsStaff, addSubject, createCompany, skipSelfAsStaff } from './actions';
+import { addSelfAsStaff, addSubject, createCompany, forgetTeamInvite, skipSelfAsStaff } from './actions';
 
 /** How far ahead "Coming up" looks, in days. */
 const COMING_UP_DAYS = 60;
@@ -48,19 +51,66 @@ const COMING_UP_DAYS = 60;
 const SEVERITY = Object.fromEntries(Object.entries(STATUS_INFO).map(([k, v]) => [k, v.severity]));
 
 /**
- * AppHome — takes the address's query (?step=me asks "Do you also work in
- * your homes?" again), returns the right first page for the visitor.
+ * TeamInviteNote — takes the ?team_invite / ?joined value from the address,
+ * returns the matching note (or nothing):
+ *   joined        "You joined the team."
+ *   wrong_email   the invite was for another address; log in with that one
+ *                 (with a button to forget the invite on this browser)
+ *   invalid       the link was not valid, used, or expired
  */
-export default async function AppHome({ searchParams }: { searchParams: Promise<{ step?: string }> }) {
-  const askAgain = (await searchParams).step === 'me';
+function TeamInviteNote({ joined, result, companyName }: { joined: boolean; result?: string; companyName?: string }) {
+  if (joined) {
+    return <Notice tone="success">You joined {companyName ?? 'the team'}. Welcome!</Notice>;
+  }
+  if (result === 'wrong_email') {
+    return (
+      <Notice tone="warn">
+        That team invite was sent to a different email address than the one you are logged in with. Log out, then log in (or sign up) with
+        the address the invite was sent to, and open the link again.
+        <form action={forgetTeamInvite} className="mt-2">
+          <button className="text-sm font-medium underline">Forget this invite</button>
+        </form>
+      </Notice>
+    );
+  }
+  if (result === 'invalid') {
+    return <Notice tone="error">That team invite link is not valid, was already used, or has expired. Ask the company owner for a new one.</Notice>;
+  }
+  return null;
+}
+
+/**
+ * AppHome — takes the address's query (?step=me asks "Do you also work in
+ * your homes?" again; ?joined and ?team_invite come back from a team
+ * invite), returns the right first page for the visitor.
+ */
+export default async function AppHome({ searchParams }: { searchParams: Promise<{ step?: string; joined?: string; team_invite?: string }> }) {
+  const query = await searchParams;
+  const askAgain = query.step === 'me';
+  const jar = await cookies();
   // Just signed up from an invite link? Finish linking the account first.
-  if ((await cookies()).get(INVITE_COOKIE)) redirect('/join/finish');
+  if (jar.get(INVITE_COOKIE)) redirect('/join/finish');
+  // Same for a team invite. Not when we just came back from trying it
+  // (?team_invite=...), or a wrong-email cookie would bounce forever.
+  if (jar.get(TEAM_INVITE_COOKIE) && !query.team_invite) redirect('/join/team/finish');
 
   const session = await getSession();
   const membership = await getActiveMembership(session);
+  const note = <TeamInviteNote joined={query.joined === '1'} result={query.team_invite} companyName={membership?.company_name} />;
+  /** withNote — puts the team invite note (if any) above a page. */
+  const withNote = (page: React.ReactNode) =>
+    query.joined === '1' || query.team_invite ? (
+      <>
+        <div className="mb-6">{note}</div>
+        {page}
+      </>
+    ) : (
+      page
+    );
+
   if (!membership) {
     if (session.selfLinks.length > 0) redirect('/app/me');
-    return <CompanySetup defaultName={session.signupCompanyName} />;
+    return withNote(<CompanySetup defaultName={session.signupCompanyName} />);
   }
 
   const brand = getBrand();
@@ -81,7 +131,7 @@ export default async function AppHome({ searchParams }: { searchParams: Promise<
   const places = brand.app.sections[0];
   const placeKind = places ? snapshot.pack.pack.subject_kinds[places.kind] : undefined;
   if (places && placeKind && canEdit(membership.role) && !snapshot.subjects.some((s) => s.kind === places.kind)) {
-    return <FirstPlaceStep pack={snapshot.pack} sectionKind={places.kind} />;
+    return withNote(<FirstPlaceStep pack={snapshot.pack} sectionKind={places.kind} />);
   }
 
   // Step 3: "Do you also work in your homes?" Asked once, of owners and
@@ -93,7 +143,7 @@ export default async function AppHome({ searchParams }: { searchParams: Promise<
   const hasOwnRecord = snapshot.subjects.some((s) => s.kind === personKind && s.account_user_id === session.userId);
   const answeredNo = session.selfAsStaffSkipped.includes(membership.company_id);
   if (brand.app.selfAsStaff && personDef && canEdit(membership.role) && !hasOwnRecord && (askAgain || !answeredNo)) {
-    return <SelfAsStaffStep pack={snapshot.pack} subjects={snapshot.subjects} email={session.email} />;
+    return withNote(<SelfAsStaffStep pack={snapshot.pack} subjects={snapshot.subjects} email={session.email} />);
   }
 
   // Records saved before a field became required (e.g. homes added before
@@ -128,6 +178,8 @@ export default async function AppHome({ searchParams }: { searchParams: Promise<
   return (
     <>
       <PageHeader title="Overview" description={`Statuses are worked out live from ${snapshot.pack.pack.pack.name} (version ${snapshot.pack.pack.pack.version}).`} />
+
+      {query.joined === '1' || query.team_invite ? <div className="mb-6">{note}</div> : null}
 
       {snapshot.pack.pack.pack.status === 'draft' ? (
         <div className="mb-6">
@@ -307,7 +359,8 @@ function CompanySetup({ defaultName }: { defaultName: string }) {
         </ActionForm>
       </Card>
       <p className="mt-4 text-sm text-slate-500">
-        Were you invited by your employer? Open the invite link they sent you instead, and you will see your own documents.
+        Were you invited by your employer? Open the invite link they sent you instead. A staff invite shows you your own documents; a team
+        invite (for office staff) adds you to their company. Please do not make a second company for the same business.
       </p>
     </div>
   );

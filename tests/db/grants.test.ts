@@ -18,7 +18,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 const EXPECTED_AUTHENTICATED: Record<string, string> = {
   audit_log: 'SELECT',
   companies: 'SELECT,UPDATE',
-  company_members: 'DELETE,INSERT,SELECT,UPDATE',
+  company_members: 'DELETE,SELECT', // + UPDATE of role only (checked below)
+  company_invites: 'DELETE,INSERT,SELECT',
   company_rule_packs: 'DELETE,INSERT,SELECT,UPDATE',
   credentials: 'DELETE,INSERT,SELECT,UPDATE',
   document_access_log: 'SELECT',
@@ -77,6 +78,15 @@ describe('table rights for the API roles', () => {
        order by column_name`,
     );
     expect(rows.map((r) => r.column_name)).toEqual(['credential_id', 'review_note', 'reviewed_by', 'status']);
+  });
+
+  it('on company_members, signed-in users may update only the role column', async () => {
+    const { rows } = await db.query<{ column_name: string }>(
+      `select column_name from information_schema.column_privileges
+       where table_schema = 'public' and table_name = 'company_members' and grantee = 'authenticated' and privilege_type = 'UPDATE'
+       order by column_name`,
+    );
+    expect(rows.map((r) => r.column_name)).toEqual(['role']);
   });
 
   it('tables added later start with no API rights', async () => {

@@ -39,6 +39,8 @@ const TENANT_TABLES = [
   'subject_invites',
   // Duplicate checks (20261221000000_company_details_and_duplicate_keys.sql)
   'subject_unique_keys',
+  // Team invites (20261224000000_company_member_invites.sql)
+  'company_invites',
 ] as const;
 
 /**
@@ -120,6 +122,12 @@ async function seedCompany(userId: string, name: string): Promise<{ company: str
      values ($1, $2, $3, $4, now() + interval '7 days')`,
     [company, person!.id, (name.startsWith('Acme') ? 'c' : 'd').repeat(64), userId],
   );
+  // Team invite: the owner invites a viewer (only the code's fingerprint is stored).
+  await rows(
+    `insert into company_invites (company_id, email, role, code_hash, created_by, expires_at)
+     values ($1, 'office@example.com', 'viewer', $2, $3, now() + interval '7 days')`,
+    [company, (name.startsWith('Acme') ? '1' : '2').repeat(64), userId],
+  );
   // Duplicate checks: a fingerprint of the worker's record (made-up hash).
   await rows(`select public.set_subject_keys($1, $2::jsonb)`, [
     person!.id,
@@ -176,8 +184,9 @@ beforeAll(async () => {
   ({ company: companyA } = await seedCompany(USER_A, 'Acme Care (test)'));
   ({ company: companyB, subject: subjectB } = await seedCompany(USER_B, 'Birch Homes (test)'));
 
-  // Acme's owner adds a read-only viewer.
-  await asUser(USER_A);
+  // Acme gets a read-only viewer. Since 20261224000000 people join only by
+  // accepting an invite, so the test adds the row as the server would.
+  await asAdmin();
   await rows(`insert into company_members (company_id, user_id, role) values ($1, $2, 'viewer')`, [companyA, VIEWER_A]);
 });
 
@@ -224,7 +233,7 @@ describe('row-level security: one company cannot see another', () => {
     ).rejects.toThrow(/row-level security/);
     await expect(
       rows(`insert into company_members (company_id, user_id, role) values ($1, $2, 'owner')`, [companyB, USER_A]),
-    ).rejects.toThrow(/row-level security/);
+    ).rejects.toThrow(/permission denied/); // nobody signed in may insert members since 20261224000000
   });
 
   it("Acme's changes to Birch's rows affect nothing", async () => {

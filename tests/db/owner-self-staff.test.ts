@@ -69,7 +69,11 @@ beforeAll(async () => {
 
   await asUser(OWNER_A);
   [{ id: companyA }] = (await rows<{ id: string }>(`select public.create_company('Acme (test)') as id`)) as [{ id: string }];
+  // Since 20261224000000 people join only by accepting an invite, so the
+  // test adds this member as the server would (the invite flow has its own tests).
+  await asServer();
   await rows(`insert into company_members (company_id, user_id, role) values ($1, $2, 'viewer')`, [companyA, VIEWER_A]);
+  await asUser(OWNER_A);
 
   await asUser(OWNER_B);
   await rows(`select public.create_company('Birch (test)')`);
@@ -216,8 +220,13 @@ describe('daily invite limit per person', () => {
   it('stops one person getting around the company limit by making another company', async () => {
     // OWNER_A has already made 100 invites today (tests above), all in
     // company A. A brand-new company of theirs is still refused.
+    // Since 20261224000000 create_company refuses someone already in a
+    // company, so the second company is set up the way support would (as
+    // the server). The limit must still hold across both.
+    await asServer();
+    const [{ id: second }] = (await rows<{ id: string }>(`insert into companies (name) values ('Acme Two (test)') returning id`)) as [{ id: string }];
+    await rows(`insert into company_members (company_id, user_id, role) values ($1, $2, 'owner')`, [second, OWNER_A]);
     await asUser(OWNER_A);
-    const [{ id: second }] = (await rows<{ id: string }>(`select public.create_company('Acme Two (test)') as id`)) as [{ id: string }];
     const [s] = await rows<{ id: string }>(
       `insert into subjects (company_id, kind, display_name, time_zone) values ($1, 'person', 'New hire', 'America/Detroit') returning id`,
       [second],

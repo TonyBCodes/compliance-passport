@@ -95,7 +95,11 @@ beforeAll(async () => {
 
   await asUser(OWNER_A);
   [{ id: companyA }] = (await rows<{ id: string }>(`select public.create_company('Acme (test)') as id`)) as [{ id: string }];
+  // Since 20261224000000 people join only by accepting an invite, so the
+  // test adds this member as the server would (the invite flow has its own tests).
+  await asServer();
   await rows(`insert into company_members (company_id, user_id, role) values ($1, $2, 'admin')`, [companyA, ADMIN_A]);
+  await asUser(OWNER_A);
   [{ id: staffA }] = (await rows<{ id: string }>(
     `insert into subjects (company_id, kind, display_name, time_zone) values ($1, 'person', 'Jane D.', 'America/Detroit') returning id`,
     [companyA],

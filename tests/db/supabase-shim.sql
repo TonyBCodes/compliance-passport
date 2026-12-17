@@ -18,7 +18,9 @@ create role service_role nologin bypassrls;
 create schema auth;
 -- email: real Supabase keeps each login's email here; the reminder
 -- contact guard (20261223000000) compares addresses against it.
-create table auth.users (id uuid primary key, email text);
+-- email_confirmed_at: set once the person clicked the sign-up confirmation
+-- email; accept_company_invite (20261224000000) requires it.
+create table auth.users (id uuid primary key, email text, email_confirmed_at timestamptz);
 create function auth.uid() returns uuid language sql stable as $$
   select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid
 $$;
