@@ -44,6 +44,8 @@ export interface Session {
   signupCompanyName: string;
   memberships: Membership[];
   selfLinks: SelfLink[];
+  /** Companies where they answered "No" to "Do you also work in your homes?". */
+  selfAsStaffSkipped: string[];
 }
 
 /** Cookie that remembers which company an owner of several is looking at. */
@@ -98,7 +100,25 @@ export async function getSession(): Promise<Session> {
       display_name: s.display_name as string,
       kind: s.kind as string,
     })),
+    selfAsStaffSkipped: selfAsStaffSkipped(meta),
   };
+}
+
+/**
+ * Where a "No" to "Do you also work in your homes?" is remembered: a list
+ * of company ids in the person's own sign-in profile (Supabase user
+ * metadata). See skipSelfAsStaff in app/app/actions.ts for why.
+ */
+export const SELF_STAFF_SKIPPED = 'self_staff_skipped';
+
+/**
+ * selfAsStaffSkipped — takes a person's user metadata, returns the ids of
+ * the companies where they answered "No" (an empty list when there are
+ * none, or when the value is not a list of text).
+ */
+export function selfAsStaffSkipped(meta: Record<string, unknown>): string[] {
+  const value = meta[SELF_STAFF_SKIPPED];
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
 }
 
 /**

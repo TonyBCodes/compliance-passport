@@ -105,6 +105,22 @@ export type AppSettings = {
   sections: AppSection[];
   /** The subject kind whose records people can be invited to (the workers). */
   inviteKind: string;
+  /**
+   * The first sign-in question "Do you also work in your homes?" (owner's
+   * ask, Dec 16, 2026 ET). A yes adds the person who set up the company as
+   * one of the inviteKind records (e.g. a staff member), linked to their
+   * own login, so their own trainings are tracked too. Leave it out for a
+   * brand where that question makes no sense (e.g. food trucks, where the
+   * records people sign in to are businesses, not workers).
+   * Only the words live here; which answers are pre-ticked comes from the
+   * rule pack's "suggested_for_owner" (house rule 3).
+   */
+  selfAsStaff?: {
+    /** The yes/no question, e.g. "Do you also work in your homes?". */
+    question: string;
+    /** One or two sentences under it saying why we ask. */
+    why: string;
+  };
 };
 
 /**
@@ -236,6 +252,11 @@ const afc: Brand = {
       { kind: 'person', path: 'staff', label: 'Staff', singular: 'Staff member', namePlaceholder: 'e.g. Jane D.' },
     ],
     inviteKind: 'person',
+    selfAsStaff: {
+      question: 'Do you also work in your homes?',
+      why:
+        'Many owners are also the licensee or administrator, and Michigan has training requirements for that role too. Say yes and we will track yours alongside your staff, and remind you before anything runs out.',
+    },
   },
 };
 
