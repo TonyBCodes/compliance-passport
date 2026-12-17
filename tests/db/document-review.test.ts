@@ -245,9 +245,13 @@ describe('people can see their own records, and only their own', () => {
   let otherDoc: string;
 
   beforeAll(async () => {
-    // The owner links the worker's account to their subject, and adds a coworker.
-    await asUser(OWNER_A);
+    // Link the worker's account to their subject. In the app that happens
+    // when the worker accepts an invite; since migration 20261222000000 an
+    // owner may not write someone else's login here directly, so the test
+    // sets it up as server code. Then the owner adds a coworker.
+    await asServer();
     await rows(`update subjects set account_user_id = $2 where id = $1`, [subjectA, WORKER_A]);
+    await asUser(OWNER_A);
     const [o] = await rows<{ id: string }>(
       `insert into subjects (company_id, kind, display_name, time_zone) values ($1, 'person', 'Coworker', 'America/Detroit') returning id`,
       [companyA],

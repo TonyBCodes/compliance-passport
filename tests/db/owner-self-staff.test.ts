@@ -113,3 +113,121 @@ describe('the owner as their own first staff member', () => {
     expect(await rows(`update subjects set account_user_id = $1 where id = $2 returning id`, [VIEWER_A, ownerRecordA])).toEqual([]);
   });
 });
+
+// Migration 20261222000000: a login link can only be to your own login,
+// only on an unlinked record, and invites are limited per day.
+describe('login links are only ever to your own login', () => {
+  const WORKER = '00000000-0000-0000-0000-0000000000a9';
+  let janeA: string;
+
+  beforeAll(async () => {
+    await asServer();
+    await rows(`insert into auth.users (id) values ($1)`, [WORKER]);
+    await asUser(OWNER_A);
+    const [s] = await rows<{ id: string }>(
+      `insert into subjects (company_id, kind, display_name, time_zone) values ($1, 'person', 'Jane D.', 'America/Detroit') returning id`,
+      [companyA],
+    );
+    janeA = s!.id;
+  });
+
+  it("an owner cannot link a record to someone else's login, on insert or update", async () => {
+    await asUser(OWNER_A);
+    await expect(addLinkedPerson(companyA, 'Stranger link', OWNER_B)).rejects.toThrow(/only be linked to your own login/);
+    await expect(rows(`update subjects set account_user_id = $1 where id = $2`, [WORKER, janeA])).rejects.toThrow(/only be linked to your own login/);
+  });
+
+  it('a worker can still claim their record with an invite, and then nobody can take it over', async () => {
+    // The invite path (claim_subject_invite) links the worker's own login.
+    await asUser(OWNER_A);
+    const code = 'a-test-invite-code-that-is-long-enough';
+    await rows(
+      `insert into subject_invites (company_id, subject_id, code_hash, created_by, expires_at)
+       values ($1, $2, encode(sha256(convert_to($3, 'UTF8')), 'hex'), $4, now() + interval '7 days')`,
+      [companyA, janeA, code, OWNER_A],
+    );
+    await asUser(WORKER);
+    await rows(`select public.claim_subject_invite($1)`, [code]);
+
+    // The owner cannot move Jane's claimed record onto their own login.
+    await asUser(OWNER_A);
+    await expect(rows(`update subjects set account_user_id = $1 where id = $2`, [OWNER_A, janeA])).rejects.toThrow(/already linked to another login/);
+    const after = await rows<{ account_user_id: string }>(`select account_user_id from subjects where id = $1`, [janeA]);
+    expect(after).toEqual([{ account_user_id: WORKER }]);
+  });
+
+  it('an owner can remove a link (e.g. when someone leaves), and other changes to the record still work', async () => {
+    await asUser(OWNER_A);
+    await rows(`update subjects set display_name = 'Jane Doe' where id = $1`, [janeA]);
+    await rows(`update subjects set account_user_id = null where id = $1`, [janeA]);
+    expect(await rows(`select account_user_id from subjects where id = $1`, [janeA])).toEqual([{ account_user_id: null }]);
+  });
+
+  it('server code (no signed-in person) is not limited', async () => {
+    await asServer();
+    await rows(`update subjects set account_user_id = $1 where id = $2`, [WORKER, janeA]);
+    expect(await rows(`select account_user_id from subjects where id = $1`, [janeA])).toEqual([{ account_user_id: WORKER }]);
+  });
+});
+
+describe('daily invite limits', () => {
+  /** Makes one invite for a record as the signed-in owner. */
+  async function invite(subject: string, n: number) {
+    await rows(
+      `insert into subject_invites (company_id, subject_id, code_hash, created_by, expires_at)
+       values ($1, $2, encode(sha256(convert_to($3, 'UTF8')), 'hex'), $4, now() + interval '7 days')`,
+      [companyA, subject, `limit-test-${subject}-${n}`, OWNER_A],
+    );
+  }
+
+  it('allows 5 invites a day for one record, then refuses with a plain reason', async () => {
+    await asUser(OWNER_A);
+    const [s] = await rows<{ id: string }>(
+      `insert into subjects (company_id, kind, display_name, time_zone) values ($1, 'person', 'Lee M.', 'America/Detroit') returning id`,
+      [companyA],
+    );
+    for (let i = 0; i < 5; i++) await invite(s!.id, i);
+    await expect(invite(s!.id, 99)).rejects.toThrow(/invite_limit: this person has had 5 invites/);
+  });
+
+  it('allows 100 invites a day for a company, then refuses', async () => {
+    await asUser(OWNER_A);
+    const existing = (await rows<{ n: number }>(`select count(*)::int as n from subject_invites where company_id = $1`, [companyA]))[0]!.n;
+    // Spread over many records so the per-record limit is not what stops it.
+    let made = existing;
+    let i = 0;
+    while (made < 100) {
+      const [s] = await rows<{ id: string }>(
+        `insert into subjects (company_id, kind, display_name, time_zone) values ($1, 'person', $2, 'America/Detroit') returning id`,
+        [companyA, `Bulk ${i}`],
+      );
+      for (let k = 0; k < 4 && made < 100; k++, made++) await invite(s!.id, k);
+      i++;
+    }
+    const [last] = await rows<{ id: string }>(
+      `insert into subjects (company_id, kind, display_name, time_zone) values ($1, 'person', 'One too many', 'America/Detroit') returning id`,
+      [companyA],
+    );
+    await expect(invite(last!.id, 0)).rejects.toThrow(/invite_limit: your company has sent 100 invites/);
+  });
+});
+
+describe('daily invite limit per person', () => {
+  it('stops one person getting around the company limit by making another company', async () => {
+    // OWNER_A has already made 100 invites today (tests above), all in
+    // company A. A brand-new company of theirs is still refused.
+    await asUser(OWNER_A);
+    const [{ id: second }] = (await rows<{ id: string }>(`select public.create_company('Acme Two (test)') as id`)) as [{ id: string }];
+    const [s] = await rows<{ id: string }>(
+      `insert into subjects (company_id, kind, display_name, time_zone) values ($1, 'person', 'New hire', 'America/Detroit') returning id`,
+      [second],
+    );
+    await expect(
+      rows(
+        `insert into subject_invites (company_id, subject_id, code_hash, created_by, expires_at)
+         values ($1, $2, encode(sha256(convert_to('per-person-limit-test', 'UTF8')), 'hex'), $3, now() + interval '7 days')`,
+        [second, s!.id, OWNER_A],
+      ),
+    ).rejects.toThrow(/invite_limit: you have sent 100 invites/);
+  });
+});

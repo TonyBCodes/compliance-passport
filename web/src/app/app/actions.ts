@@ -130,6 +130,10 @@ function sectionPath(kind: string): string {
 /** siteUrl — the site's own address, for links people copy (invites). */
 async function siteUrl(): Promise<string> {
   if (process.env.NEXT_PUBLIC_SITE_URL) return process.env.NEXT_PUBLIC_SITE_URL.replace(/\/$/, '');
+  // In production the address must come from the setting above, never from
+  // the request's headers: an invite link built from a forged Host header
+  // could point a real Docredi email at someone else's site.
+  if (process.env.VERCEL_ENV === 'production') throw new Error('NEXT_PUBLIC_SITE_URL is not set');
   const h = await headers();
   const host = h.get('x-forwarded-host') ?? h.get('host') ?? 'localhost:3000';
   const proto = h.get('x-forwarded-proto') ?? (host.startsWith('localhost') ? 'http' : 'https');
@@ -217,6 +221,10 @@ async function saveOwnEmail(session: Session, companyId: string, subjectId: stri
 
 /** friendly — turns a database error into plain English without internals. */
 function friendly(message: string): string {
+  // The database's daily invite limit (migration 20261222000000) writes
+  // its own plain-English reason after "invite_limit: ".
+  const limit = /invite_limit: (.+)$/.exec(message);
+  if (limit) return limit[1]!.charAt(0).toUpperCase() + limit[1]!.slice(1) + '.';
   if (/row-level security|permission/i.test(message)) return 'You do not have permission to do that.';
   if (/duplicate key/i.test(message)) return 'That is already recorded.';
   return 'Something went wrong saving that. Please try again.';
