@@ -25,9 +25,19 @@ export async function GET(request: NextRequest) {
   }
 
   let ok = false;
+  let alreadyLinked = false;
   if (looksLikeInviteCode(code)) {
     const { error } = await supabase.rpc('claim_subject_invite', { invite_code: code });
     ok = !error;
+    // This login already has its own record in that company (one login =
+    // one person per company, migration 20261225000000). The invite is
+    // still good for the right person, so keep it and explain.
+    alreadyLinked = !!error && /already_linked/.test(error.message);
+  }
+  if (alreadyLinked) {
+    url.pathname = '/join/confirm';
+    url.search = '?kind=staff&linked=1';
+    return NextResponse.redirect(url);
   }
   url.pathname = '/app/me';
   url.search = ok ? '?welcome=1' : '?invite=invalid';

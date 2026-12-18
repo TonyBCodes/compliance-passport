@@ -1,7 +1,9 @@
 /**
  * invite-previews.test.ts — proves the two "who is this invite for?"
- * functions in migration 20261225000000_invite_previews.sql show only what
- * the "check this first" page needs, and only for a live code.
+ * functions in migration 20261225000000_invite_previews_and_one_record_per_login.sql
+ * show only what the "check this invite" page needs, and only for a live
+ * code; and that one login can be linked to at most one current record per
+ * company (the same migration).
  *
  * Why the page exists: the owner opened a staff invite while logged in as
  * themself, and the link silently linked the owner's own login (owner's
@@ -21,6 +23,7 @@ const STAFF_CODE = 'staff-preview-code-00000000';
 const TEAM_CODE = 'team-preview-code-000000000';
 
 let db: PGlite;
+let company: string;
 
 /** Server mode: no signed-in user. */
 async function asServer() {
@@ -56,7 +59,7 @@ beforeAll(async () => {
   ]);
 
   await asUser(OWNER);
-  const [{ id: company }] = (await rows<{ id: string }>(`select public.create_company('Maple Care (test)') as id`)) as [{ id: string }];
+  [{ id: company }] = (await rows<{ id: string }>(`select public.create_company('Maple Care (test)') as id`)) as [{ id: string }];
   const [p] = await rows<{ id: string }>(
     `insert into subjects (company_id, kind, display_name, time_zone) values ($1, 'person', 'Jane D.', 'America/Detroit') returning id`,
     [company],
@@ -80,7 +83,7 @@ describe('invite previews', () => {
   it('a staff invite shows the company and the person it is for', async () => {
     await asUser(SOMEONE);
     expect(await rows(`select * from public.preview_subject_invite($1)`, [STAFF_CODE])).toEqual([
-      { company_name: 'Maple Care (test)', person_name: 'Jane D.' },
+      { company_name: 'Maple Care (test)', person_name: 'Jane D.', already_linked: false },
     ]);
   });
 
@@ -112,5 +115,49 @@ describe('invite previews', () => {
     await db.exec('set role anon');
     await expect(rows(`select * from public.preview_subject_invite($1)`, [STAFF_CODE])).rejects.toThrow(/permission denied/);
     await expect(rows(`select * from public.preview_company_invite($1)`, [TEAM_CODE])).rejects.toThrow(/permission denied/);
+  });
+});
+
+describe('one current record per login per company', () => {
+  const SECOND_CODE = 'second-staff-code-000000000';
+  let sam: string;
+
+  it('the preview warns when this login is already linked to someone else here', async () => {
+    // SOMEONE is now linked to Jane (they claimed her invite above, as the server).
+    await asUser(OWNER);
+    const [p] = await rows<{ id: string }>(
+      `insert into subjects (company_id, kind, display_name, time_zone) values ($1, 'person', 'Sam K.', 'America/Detroit') returning id`,
+      [company],
+    );
+    sam = p!.id;
+    await rows(
+      `insert into subject_invites (company_id, subject_id, code_hash, created_by, expires_at) values ($1, $2, $3, $4, now() + interval '7 days')`,
+      [company, sam, sha256hex(SECOND_CODE), OWNER],
+    );
+    await asServer();
+    await rows(`update subjects set account_user_id = $1 where display_name = 'Jane D.'`, [SOMEONE]);
+    await asUser(SOMEONE);
+    expect(await rows(`select already_linked from public.preview_subject_invite($1)`, [SECOND_CODE])).toEqual([{ already_linked: true }]);
+  });
+
+  it('claiming a second record in the same company is refused, and the invite stays unused', async () => {
+    await asUser(SOMEONE);
+    await expect(rows(`select public.claim_subject_invite($1)`, [SECOND_CODE])).rejects.toThrow(/already_linked/);
+    await asServer();
+    const [inv] = await rows<{ claimed_at: string | null }>(`select claimed_at from subject_invites where subject_id = $1`, [sam]);
+    expect(inv!.claimed_at).toBeNull();
+  });
+
+  it('no other path can double-link either (the unique index)', async () => {
+    await asServer();
+    await expect(rows(`update subjects set account_user_id = $1 where id = $2`, [SOMEONE, sam])).rejects.toThrow(/subjects_one_record_per_login/);
+  });
+
+  it('an archived record does not count', async () => {
+    await asServer();
+    await rows(`update subjects set archived_at = now() where display_name = 'Jane D.'`);
+    await asUser(SOMEONE);
+    const [r] = await rows<{ id: string }>(`select public.claim_subject_invite($1) as id`, [SECOND_CODE]);
+    expect(r!.id).toBe(sam);
   });
 });

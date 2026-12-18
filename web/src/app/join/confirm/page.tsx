@@ -34,9 +34,11 @@ export const dynamic = 'force-dynamic';
 /**
  * ConfirmInvitePage — takes the address's query (kind=team for a team
  * invite, anything else = staff invite; wrong=1 when accepting just failed
- * because the login's email is not the invited one). Returns the page.
+ * because the login's email is not the invited one; linked=1 when it
+ * failed because this login already has its own record in that company).
+ * Returns the page.
  */
-export default async function ConfirmInvitePage({ searchParams }: { searchParams: Promise<{ kind?: string; wrong?: string }> }) {
+export default async function ConfirmInvitePage({ searchParams }: { searchParams: Promise<{ kind?: string; wrong?: string; linked?: string }> }) {
   const query = await searchParams;
   const kind = query.kind === 'team' ? 'team' : 'staff';
   const code = (await cookies()).get(kind === 'team' ? TEAM_INVITE_COOKIE : INVITE_COOKIE)?.value;
@@ -51,6 +53,7 @@ export default async function ConfirmInvitePage({ searchParams }: { searchParams
   // What the invite is for (no row = not valid, used or expired).
   let what: React.ReactNode = null;
   let mismatch = query.wrong === '1';
+  let alreadyLinked = query.linked === '1';
   if (kind === 'team') {
     const { data: rows } = await supabase.rpc('preview_company_invite', { invite_code: code });
     const inv = (rows as { company_name: string; role: string; email_hint: string }[] | null)?.[0];
@@ -66,8 +69,12 @@ export default async function ConfirmInvitePage({ searchParams }: { searchParams
     }
   } else {
     const { data: rows } = await supabase.rpc('preview_subject_invite', { invite_code: code });
-    const inv = (rows as { company_name: string; person_name: string }[] | null)?.[0];
+    const inv = (rows as { company_name: string; person_name: string; already_linked: boolean }[] | null)?.[0];
     if (inv) {
+      // This login already has its own record in that company: one login
+      // can be linked to only one person per company, so accepting would be
+      // refused (migration 20261225000000).
+      if (inv.already_linked) alreadyLinked = true;
       what = (
         <>
           <strong>{inv.company_name}</strong> invited <strong>{inv.person_name}</strong> to see their own records.
@@ -83,20 +90,25 @@ export default async function ConfirmInvitePage({ searchParams }: { searchParams
         {what ? (
           <>
             <p className="text-slate-700">{what}</p>
-            {mismatch ? (
+            {alreadyLinked ? (
+              <Notice tone="warn">
+                Your login already has its own staff record in this company, and one login can only be one person. If this invite is for someone
+                else, log out so they can sign up with their own account.
+              </Notice>
+            ) : mismatch ? (
               <Notice tone="warn">This invite was sent to a different email address. Log out and use the invited account to accept it.</Notice>
             ) : (
               <p className="text-slate-600">If that is not you, log out and use the right account. The invite stays saved on this browser.</p>
             )}
             <div className="flex flex-col gap-2">
-              {!mismatch ? (
+              {!mismatch && !alreadyLinked ? (
                 <Link href={finish} className={buttonClass.primary}>
                   Continue as {email || 'me'}
                 </Link>
               ) : null}
               <form action={switchAccountForInvite}>
                 <input type="hidden" name="kind" value={kind} />
-                <button className={`${mismatch ? buttonClass.primary : buttonClass.quiet} w-full`}>Log out and use another account</button>
+                <button className={`${mismatch || alreadyLinked ? buttonClass.primary : buttonClass.quiet} w-full`}>Log out and use another account</button>
               </form>
             </div>
           </>
