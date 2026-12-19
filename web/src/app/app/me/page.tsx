@@ -10,8 +10,8 @@
  */
 import { uploadChoices } from '@engine-src/extraction/candidates';
 import { loadCompanySnapshot } from '@/lib/data/compliance';
-import { summarizeRecord } from '@/lib/record-summary';
-import { RecordSummaryCard } from '@/components/app/RecordSummaryCard';
+import { documentMatches, isUploadFilter, parseFilter, statusMatches, summarizeRecord } from '@/lib/record-summary';
+import { FilterBar, RecordSummaryCard } from '@/components/app/RecordSummaryCard';
 import { getSession } from '@/lib/data/workspace';
 import { DOCUMENT_STATUS_LABELS, formatDate, formatMoment, relativeDays } from '@/lib/format';
 import { documentSetup } from '@/lib/server/documents';
@@ -20,9 +20,16 @@ import { UploadForm } from '@/components/app/UploadForm';
 import { Card, CardHeader, EmptyState, Notice, PageHeader } from '@/components/app/ui';
 import { uploadDocument } from '../actions';
 
-/** MyDocuments — takes the query (?welcome=1 or ?invite=invalid after an invite link), returns the page. */
-export default async function MyDocuments({ searchParams }: { searchParams: Promise<{ welcome?: string; invite?: string }> }) {
-  const { welcome, invite } = await searchParams;
+/**
+ * MyDocuments — takes the query (?welcome=1 or ?invite=invalid after an
+ * invite link; ?show=<filter> after clicking a summary box), returns the page.
+ */
+export default async function MyDocuments({ searchParams }: { searchParams: Promise<{ welcome?: string; invite?: string; show?: string }> }) {
+  const { welcome, invite, show } = await searchParams;
+  // The dashboard filter: a status box filters the requirement list; an
+  // upload box filters "Your uploads".
+  const filter = parseFilter(show);
+  const uploadFilter = filter !== null && isUploadFilter(filter);
   const session = await getSession();
   const setup = documentSetup();
 
@@ -77,15 +84,25 @@ export default async function MyDocuments({ searchParams }: { searchParams: Prom
       {sections.map(({ link, evaluated, docs, choices, summary }) => (
         <div key={link.subject_id} className="mb-10 grid gap-6 lg:grid-cols-3">
           <div className="lg:col-span-3">
-            <RecordSummaryCard summary={summary} />
+            <RecordSummaryCard summary={summary} basePath="/app/me" active={filter} />
           </div>
           <Card className="lg:col-span-2">
+            <div id="requirements" className="scroll-mt-6" />
             <CardHeader title={link.display_name} description={companyName.get(link.company_id)} />
+            {filter ? (
+              <div className="px-5 pb-3">
+                <FilterBar basePath="/app/me" active={filter} />
+              </div>
+            ) : null}
             {!evaluated || evaluated.results.length === 0 ? (
               <EmptyState title="Nothing is required of you yet" body="Your employer may still be setting up your role." />
+            ) : uploadFilter ? (
+              <EmptyState title="Your matching uploads are listed under Your uploads" />
+            ) : evaluated.results.filter((r) => !filter || statusMatches(r.status, filter)).length === 0 ? (
+              <EmptyState title="Nothing here" body='Nothing matches this box. Use "Show all" to see everything.' />
             ) : (
               <ul className="divide-y divide-slate-900/5">
-                {evaluated.results.map((r) => (
+                {evaluated.results.filter((r) => !filter || statusMatches(r.status, filter)).map((r) => (
                   <li key={r.requirement_id} className="flex items-center justify-between gap-4 px-5 py-3">
                     <div className="min-w-0">
                       <p className="font-medium">{r.name}</p>
@@ -114,11 +131,11 @@ export default async function MyDocuments({ searchParams }: { searchParams: Prom
             </Card>
             <Card>
               <CardHeader title="Your uploads" />
-              {docs.length === 0 ? (
-                <EmptyState title="No uploads yet" />
+              {docs.filter((d) => !uploadFilter || documentMatches(d.status as string, filter!)).length === 0 ? (
+                <EmptyState title={uploadFilter ? 'Nothing here' : 'No uploads yet'} />
               ) : (
                 <ul className="divide-y divide-slate-900/5 text-sm">
-                  {docs.map((d) => (
+                  {docs.filter((d) => !uploadFilter || documentMatches(d.status as string, filter!)).map((d) => (
                     <li key={d.id as string} className="px-5 py-3">
                       <div className="flex items-center justify-between gap-2">
                         <span>{formatMoment(d.created_at as string)}</span>

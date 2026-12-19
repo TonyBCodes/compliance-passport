@@ -34,30 +34,90 @@ export interface RecordSummary {
   uploadsWaiting: number;
   /** Every upload kept in the list, whatever its status. */
   uploadsTotal: number;
-  /**
-   * Total documents (owner's ask, Dec 18, 2026 ~10:14 PM ET): every record
-   * on file plus every upload that did not become one of those records
-   * (waiting, rejected, refused...). An approved upload and the record it
-   * created are the same document, so it is counted once.
-   */
-  totalDocuments: number;
+}
+
+/**
+ * The tiles a person can click to filter the page (owner's ask, Dec 18,
+ * 2026 ~10:19 PM ET: "clicking a dashboard box filters the view to show
+ * only those items", plus a way to show everything again).
+ *   uploads   every requirement that has an upload, and those uploads
+ *   review    only uploads waiting for review
+ *   good, not_due, expiring, expired, missing   requirements by status
+ */
+export type SummaryFilter = 'uploads' | 'review' | 'good' | 'not_due' | 'expiring' | 'expired' | 'missing';
+
+/** Every filter, in tile order. */
+export const SUMMARY_FILTERS: SummaryFilter[] = ['uploads', 'good', 'not_due', 'expiring', 'expired', 'missing', 'review'];
+
+/** The words shown for each filter ("Showing: Expired"). */
+export const FILTER_LABELS: Record<SummaryFilter, string> = {
+  uploads: 'Uploaded documents',
+  review: 'Uploads to review',
+  good: 'Good',
+  not_due: 'Not due yet',
+  expiring: 'Expiring soon',
+  expired: 'Expired',
+  missing: 'Missing',
+};
+
+/**
+ * parseFilter — takes the ?show= value from the address (anything a person
+ * could type), returns a known filter or null (= show everything).
+ */
+export function parseFilter(value: string | null | undefined): SummaryFilter | null {
+  return SUMMARY_FILTERS.includes(value as SummaryFilter) ? (value as SummaryFilter) : null;
+}
+
+/**
+ * statusMatches — takes a requirement's status and a status filter, returns
+ * true when the requirement belongs in that tile. Mirrors the counting in
+ * summarizeRecord, so a tile's number always equals the rows it shows.
+ * The two upload filters are not about status, so they return false here.
+ */
+export function statusMatches(status: Status, filter: SummaryFilter): boolean {
+  switch (filter) {
+    case 'good':
+      return status === 'met';
+    case 'not_due':
+      return status === 'upcoming';
+    case 'expiring':
+      return status === 'expiring_soon';
+    case 'expired':
+      return status === 'expired';
+    case 'missing':
+      return status === 'missing' || status === 'blocked';
+    default:
+      return false;
+  }
+}
+
+/**
+ * documentMatches — takes an upload's status and an upload filter, returns
+ * true when the upload belongs in that tile ("uploads" = all of them).
+ */
+export function documentMatches(status: string, filter: SummaryFilter): boolean {
+  if (filter === 'uploads') return true;
+  if (filter === 'review') return status === 'awaiting_review' || status === 'awaiting_extraction';
+  return false;
+}
+
+/** isUploadFilter — true for the two filters about uploads rather than statuses. */
+export function isUploadFilter(filter: SummaryFilter): boolean {
+  return filter === 'uploads' || filter === 'review';
 }
 
 /**
  * summarizeRecord — adds up one record's statuses, records and uploads.
  *
  * Takes: the engine's results (status per requirement), the record's
- * credentials (review_status and replaced_by) and its uploads (status, and
- * the credential an approved upload created).
+ * credentials (review_status and replaced_by) and its uploads (status).
  * Returns: the counts above.
  */
 export function summarizeRecord(
   results: { status: Status }[],
   credentials: { review_status: string; replaced_by: string | null }[],
-  documents: { status: string; credential_id?: string | null }[],
+  documents: { status: string }[],
 ): RecordSummary {
-  // Uploads behind a record on file are already counted as that record.
-  const uploadsWithoutRecord = documents.filter((d) => !(d.status === 'verified' && d.credential_id)).length;
   const summary: RecordSummary = {
     total: 0,
     good: 0,
@@ -69,9 +129,7 @@ export function summarizeRecord(
     recordsOnFile: credentials.filter((c) => c.review_status === 'verified' && !c.replaced_by).length,
     uploadsWaiting: documents.filter((d) => d.status === 'awaiting_review' || d.status === 'awaiting_extraction').length,
     uploadsTotal: documents.length,
-    totalDocuments: 0,
   };
-  summary.totalDocuments = summary.recordsOnFile + uploadsWithoutRecord;
   for (const r of results) {
     if (r.status === 'not_applicable') continue;
     summary.total += 1;
