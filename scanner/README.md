@@ -50,12 +50,15 @@ src/documents/scanner.ts                 ┌────────────
 
 Fly.io prices checked Fri Dec 18, 2026 ET
 ([pricing](https://docs.fly.io/about/pricing),
-[Oct 2026 update](https://fly.io/pricing-update/)): about **$18.70/month**
-for a shared CPU with 3 GB, plus **$2/month** for a dedicated IPv4 address
-(raw TCP needs one; Vercel's servers do not use IPv6). About $21/month in
-total. A 2 GB server is about $12.70 + $2; set `memory = "2gb"` and
-`SCANNER_LOW_MEMORY = "true"` in `fly.toml`, and accept that scans pause
-for up to a minute once or twice a day while new signatures load.
+[Oct 2026 update](https://fly.io/pricing-update/)): about **$19.39/month**
+for 2 shared CPUs with 3 GB (Fly.io allows at most 2 GB per shared CPU),
+plus **$2/month** for a dedicated IPv4 address (raw TCP needs one;
+Vercel's servers do not use IPv6). About $21.39/month in total. A
+dedicated IPv4 address needs Fly.io's pay-as-you-go plan, not the Free
+plan. A 2 GB server is about $12.70 + $2; set `cpus = 1`,
+`memory = "2gb"` and `SCANNER_LOW_MEMORY = "true"` in `fly.toml`, and
+accept that scans pause for up to a minute once or twice a day while new
+signatures load.
 
 ## One-time setup
 
@@ -63,7 +66,8 @@ Run these in a terminal with `bash` (macOS, Linux, or Git Bash on
 Windows), from the repository folder. Nothing here goes in a commit or a
 chat.
 
-1. **Fly.io account.** Sign up at fly.io and add a card (required).
+1. **Fly.io account.** Sign up at fly.io, add a card, and switch to the
+   pay-as-you-go plan (the Free plan has no dedicated IPv4).
    Install `flyctl` and sign in: `fly auth login`.
 2. **Create the app and its address.**
    ```
@@ -114,6 +118,14 @@ chat.
 The certificates last 730 days. Before they run out, repeat steps 3, 4,
 5 and 7 (new folder name), then step 8. Until you do, uploads are refused,
 never accepted unscanned.
+
+## Live (set up Fri Dec 18, 2026 ET)
+
+App `docredi-scanner` at `docredi-scanner.fly.dev:3311`, one machine
+(2 shared CPUs, 3 GB) in `iad`. Checked from outside over mutual TLS: a
+clean file passed, the EICAR test was caught, and a caller without our
+certificate was refused. The first deploy found the two fixes now in
+`fly.toml` (`cpus = 2`) and `stunnel.conf` (`syslog = no`).
 
 ## Checking it locally
 

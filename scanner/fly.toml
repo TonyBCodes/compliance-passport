@@ -6,11 +6,13 @@
 # never decrypts them (no "handlers" below), so only our server and the
 # web app ever see a file.
 #
-# Cost (Fly.io prices checked Dec 18, 2026 ET): shared CPU + 3 GB memory
-# ≈ $18.70/month, plus a dedicated IPv4 address $2/month. ClamAV needs
-# about 1.2 GB for signatures and about 2.4 GB for a moment during its
-# daily signature swap, which is why 3 GB. For 2 GB (≈ $12.70/month),
-# set memory = "2gb" AND SCANNER_LOW_MEMORY = "true" below.
+# Cost (Fly.io prices checked Dec 18, 2026 ET): 2 shared CPUs + 3 GB
+# memory ≈ $19.39/month, plus a dedicated IPv4 address $2/month, so about
+# $21.39. ClamAV needs about 1.2 GB for signatures and about 2.4 GB for a
+# moment during its daily signature swap, which is why 3 GB. Fly.io allows
+# at most 2 GB per shared CPU, so 3 GB needs cpus = 2 (one CPU was refused:
+# "cannot exceed 2048 MiB"). For 2 GB (≈ $14.70/month with the address),
+# set cpus = 1, memory = "2gb" AND SCANNER_LOW_MEMORY = "true" below.
 
 app = "docredi-scanner"
 primary_region = "iad"
@@ -50,5 +52,6 @@ primary_region = "iad"
 
 [[vm]]
   cpu_kind = "shared"
-  cpus = 1
+  # 2, not 1: Fly.io allows at most 2 GB of memory per shared CPU.
+  cpus = 2
   memory = "3gb"
