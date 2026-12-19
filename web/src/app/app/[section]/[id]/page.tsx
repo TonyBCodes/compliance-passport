@@ -2,11 +2,14 @@
  * page.tsx (/app/staff/<id>, /app/homes/<id>, ...) — one record's page.
  *
  * WHAT IT SHOWS
- *   - every requirement that applies, with the engine's status, dates and
- *     plain-English reasons (the "passport");
- *   - records on file (credentials), and a form to record one from the
- *     operator's own files;
- *   - uploaded documents and an upload box;
+ *   - every requirement that applies, as ONE collapsible row with its
+ *     status flag (owner's ask, Dec 18, 2026 ET). Opening a row shows the
+ *     engine's plain-English reasons, that requirement's records on file
+ *     and uploads (each shown once; lib/requirement-items.ts sorts them),
+ *     and its actions: review, change or undo, upload for this, record
+ *     from your own files;
+ *   - "Other records and uploads" for anything tied to no requirement;
+ *   - one upload block, where the requirement is chosen;
  *   - details (name, attributes such as roles, links such as homes);
  *   - dates (hire date and other events the rule pack measures from);
  *   - for staff: their own email (under Details), an invite to sign in
@@ -17,7 +20,9 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { candidatesFor, uploadChoices } from '@engine-src/extraction/candidates';
-import { loadCompanySnapshot } from '@/lib/data/compliance';
+import { ChevronRight } from 'lucide-react';
+import { loadCompanySnapshot, type CredentialRow } from '@/lib/data/compliance';
+import { groupByRequirement } from '@/lib/requirement-items';
 import { canEdit, requireMembership } from '@/lib/data/workspace';
 import { DOCUMENT_STATUS_LABELS, formatDate, formatMoment, friendlyReason, humanize, relativeDays, worstStatus } from '@/lib/format';
 import { documentSetup } from '@/lib/server/documents';
@@ -48,9 +53,29 @@ import {
 /** Words for the four verification levels (same as the engine's VERIFICATION_LEVELS). */
 const LEVELS: Record<number, string> = { 1: 'Self-reported', 2: 'Document on file', 3: 'Reviewed by a person', 4: 'Confirmed with the source' };
 
-/** SubjectPage — takes the section and record id from the address, returns the record's page. */
-export default async function SubjectPage({ params }: { params: Promise<{ section: string; id: string }> }) {
+/** One upload (documents row) as this page reads it. */
+interface DocRow {
+  id: string;
+  status: string;
+  rejection_reason: string | null;
+  created_at: string;
+  reviewed_at: string | null;
+  credential_id: string | null;
+  original_deleted_at: string | null;
+  intended_credential_type: string | null;
+}
+
+/** SubjectPage — takes the section and record id from the address (and ?for= from an "Upload for this" link), returns the record's page. */
+export default async function SubjectPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ section: string; id: string }>;
+  searchParams: Promise<{ for?: string }>;
+}) {
   const { section: sectionPath, id } = await params;
+  // ?for=<requirement id>: set by "Upload a document for this".
+  const { for: forRequirement } = await searchParams;
   const section = sectionByPath(sectionPath);
   if (!section) notFound();
 
@@ -104,6 +129,8 @@ export default async function SubjectPage({ params }: { params: Promise<{ sectio
     }
   }
   const outgoing = Object.entries(pack.link_types).filter(([, d]) => d.from === subject.kind);
+  const reqById = new Map(pack.requirements.map((r) => [r.id, r]));
+  const recordableTypes = new Set(recordable.map((c) => c.credential_type));
   const incoming = Object.entries(pack.link_types).filter(([, d]) => d.to === subject.kind);
   const isInviteKind = subject.kind === getBrand().app.inviteKind;
   const setup = documentSetup();
@@ -125,6 +152,20 @@ export default async function SubjectPage({ params }: { params: Promise<{ sectio
   // of the record's reminder emails, so they hear about their own renewals.
   const ownEmail = ((contacts.data ?? []).find((c) => c.is_subject_self)?.address as string | undefined) ?? null;
 
+  // Put each record on file and each upload under the requirement it
+  // belongs to (lib/requirement-items.ts), so each shows up in one place.
+  const docRows = (docs.data ?? []) as DocRow[];
+  const grouped = groupByRequirement(
+    results.map((r) => r.requirement_id),
+    pack.requirements,
+    credentials,
+    docRows,
+  );
+  // "Upload a document for this" opens the row and pre-picks its type.
+  const openFor = forRequirement && reqById.has(forRequirement) ? forRequirement : null;
+  const forReq = openFor ? reqById.get(openFor) : undefined;
+  const uploadDefault = forReq ? (forReq.credential_type ?? forReq.id) : '';
+
   const worst = worstStatus(results.map((r) => r.status));
 
   return (
@@ -143,180 +184,117 @@ export default async function SubjectPage({ params }: { params: Promise<{ sectio
       />
 
       <div className="grid gap-6 lg:grid-cols-3">
-        {/* Left: requirements, records and documents */}
+        {/* Left: one collapsible row per requirement, then the upload block */}
         <div className="space-y-6 lg:col-span-2">
           <Card>
-            <CardHeader title="Requirements" description="What the rules ask of this record, and where each one stands." />
+            <CardHeader title="Requirements" description="Each row shows where a requirement stands. Open a row to see its records and uploads, and what you can do." />
             {results.length === 0 ? (
               <EmptyState title="No requirements apply" body={subject.kind === getBrand().app.inviteKind ? 'Tick this person’s roles under Details, so the right rules apply.' : undefined} />
             ) : (
               <ul className="divide-y divide-slate-900/5">
-                {results.map((r) => (
-                  <li key={r.requirement_id} className="px-5 py-3">
-                    <details>
-                      <summary className="flex cursor-pointer list-none items-center justify-between gap-4">
-                        <div className="min-w-0">
-                          <p className="font-medium">{r.name}</p>
-                          <p className="text-sm text-slate-500">
-                            {r.valid_until
-                              ? `Good until ${formatDate(r.valid_until)} (${relativeDays(r.days_until_expiry)})`
-                              : r.due_on
-                                ? `Due ${formatDate(r.due_on)}`
-                                : r.status === 'met'
-                                  ? 'No end date'
-                                  : 'Tap for details'}
-                            {r.verification_level ? ` · ${LEVELS[r.verification_level]}` : ''}
-                          </p>
+                {results.map((r) => {
+                  const items = grouped.byRequirement.get(r.requirement_id) ?? { credentials: [], documents: [] };
+                  const req = reqById.get(r.requirement_id);
+                  const ownType = req ? (req.credential_type ?? req.id) : r.requirement_id;
+                  // Sources of the operator's own that THIS requirement accepts.
+                  const ownSources = req ? operatorSources.filter((src) => req.evidence.sources.includes(src.id)) : [];
+                  const canUploadFor = choices.some((c) => c.credential_type === ownType);
+                  const waiting = items.documents.filter((d) => d.status === 'awaiting_review' || d.status === 'awaiting_extraction').length;
+                  return (
+                    <li key={r.requirement_id}>
+                      <details className="group" open={openFor === r.requirement_id}>
+                        <summary className="flex cursor-pointer list-none items-center justify-between gap-4 px-5 py-3 hover:bg-slate-50">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <ChevronRight className="size-4 shrink-0 text-slate-400 transition-transform group-open:rotate-90" aria-hidden />
+                            <div className="min-w-0">
+                              <p className="font-medium">{r.name}</p>
+                              <p className="text-sm text-slate-500">
+                                {r.valid_until
+                                  ? `Good until ${formatDate(r.valid_until)} (${relativeDays(r.days_until_expiry)})`
+                                  : r.due_on
+                                    ? `Due ${formatDate(r.due_on)}`
+                                    : r.status === 'met'
+                                      ? 'No end date'
+                                      : 'Open for details'}
+                                {r.verification_level ? ` · ${LEVELS[r.verification_level]}` : ''}
+                                {waiting ? ` · ${waiting} upload${waiting === 1 ? '' : 's'} waiting for review` : ''}
+                              </p>
+                            </div>
+                          </div>
+                          <StatusBadge status={r.status} />
+                        </summary>
+
+                        <div className="space-y-4 px-5 pb-4 pl-11 text-sm">
+                          {/* Why it has this status (the engine's reasons). */}
+                          <div className="rounded-xl bg-slate-50 p-3 text-slate-700">
+                            <ul className="list-disc space-y-1 pl-5">
+                              {r.reasons.map((reason, i) => (
+                                <li key={i}>{friendlyReason(reason)}</li>
+                              ))}
+                            </ul>
+                            {r.warnings.length ? (
+                              <ul className="mt-2 list-disc space-y-1 pl-5 text-amber-800">
+                                {r.warnings.map((w, i) => (
+                                  <li key={i}>{w}</li>
+                                ))}
+                              </ul>
+                            ) : null}
+                          </div>
+
+                          {/* Its records and uploads. */}
+                          <RecordList credentials={items.credentials} documents={items.documents} editable={editable} typeName={typeName} countsUntil={countsUntil} />
+
+                          {/* What you can do here. */}
+                          {editable ? (
+                            <div className="flex flex-wrap items-center gap-4">
+                              {setup.ready && canUploadFor ? (
+                                <Link href={`?for=${encodeURIComponent(r.requirement_id)}#upload`} scroll={false} className="font-medium text-brand hover:underline">
+                                  Upload a document for this
+                                </Link>
+                              ) : null}
+                            </div>
+                          ) : null}
+                          {editable && ownSources.length > 0 && recordableTypes.has(ownType) ? (
+                            <details className="rounded-xl border border-slate-900/10">
+                              <summary className="cursor-pointer list-none px-4 py-2.5 font-semibold text-brand">+ Record from your own files</summary>
+                              <RecordOwnFilesForm subjectId={subject.id} credentialType={ownType} sources={ownSources} />
+                            </details>
+                          ) : null}
                         </div>
-                        <StatusBadge status={r.status} />
-                      </summary>
-                      <div className="mt-2 rounded-xl bg-slate-50 p-3 text-sm text-slate-700">
-                        <ul className="list-disc space-y-1 pl-5">
-                          {r.reasons.map((reason, i) => (
-                            <li key={i}>{friendlyReason(reason)}</li>
-                          ))}
-                        </ul>
-                        {r.warnings.length ? (
-                          <ul className="mt-2 list-disc space-y-1 pl-5 text-amber-800">
-                            {r.warnings.map((w, i) => (
-                              <li key={i}>{w}</li>
-                            ))}
-                          </ul>
-                        ) : null}
-                      </div>
-                    </details>
-                  </li>
-                ))}
+                      </details>
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </Card>
 
-          <Card>
-            <CardHeader title="Records on file" description="Cards, certificates and trainings counted for this record. A renewal adds a new record; old ones are kept." />
-            {credentials.length === 0 ? (
-              <EmptyState title="Nothing on file yet" />
-            ) : (
-              <ul className="divide-y divide-slate-900/5">
-                {credentials.map((c) => (
-                  <li key={c.id} className="flex items-center justify-between gap-4 px-5 py-3 text-sm">
-                    <div className="min-w-0">
-                      <p className="font-medium">{typeName.get(c.credential_type) ?? humanize(c.credential_type)}</p>
-                      <p className="text-slate-500">
-                        {c.issued_on ? `Done ${formatDate(c.issued_on)}` : 'No completion date'}
-                        {/* Prefer the date the rules use; fall back to the typed end date
-                            only when no requirement has counted this record. */}
-                        {countsUntil.has(c.id)
-                          ? countsUntil.get(c.id)
-                            ? ` · counts until ${formatDate(countsUntil.get(c.id)!)}`
-                            : ' · does not expire'
-                          : c.expires_on
-                            ? ` · ends ${formatDate(c.expires_on)}`
-                            : ''}
-                        {c.issuer_name ? ` · ${c.issuer_name}` : ''}
-                        {c.source_id ? ` · ${humanize(c.source_id)}` : ''}
-                      </p>
-                    </div>
-                    <ToneBadge tone={c.review_status === 'verified' ? 'good' : c.review_status === 'rejected' ? 'bad' : 'warn'}>
-                      {c.replaced_by ? 'Replaced' : c.review_status === 'verified' ? LEVELS[c.verification_level] : humanize(c.review_status)}
-                    </ToneBadge>
-                  </li>
-                ))}
-              </ul>
-            )}
-            {editable && operatorSources.length > 0 && recordable.length > 0 ? (
-              <details className="border-t border-slate-900/5">
-                <summary className="cursor-pointer list-none px-5 py-3 text-sm font-semibold text-brand">+ Record from your own files</summary>
-                <ActionForm action={recordCredential} className="grid gap-4 px-5 pb-5 sm:grid-cols-2">
-                  <input type="hidden" name="subject_id" value={subject.id} />
-                  <div className="sm:col-span-2">
-                    <Field label="What it is" hint="Only things the rules let you prove from your own files are listed. Cards like CPR must be uploaded.">
-                      <select name="credential_type" required className={inputClass}>
-                        {recordable.map((c) => (
-                          <option key={c.credential_type} value={c.credential_type}>
-                            {c.name}
-                          </option>
-                        ))}
-                      </select>
-                    </Field>
-                  </div>
-                  <div className="sm:col-span-2">
-                    <Field label="Where the proof is kept">
-                      <select name="source_id" required className={inputClass}>
-                        {operatorSources.map((s) => (
-                          <option key={s.id} value={s.id}>
-                            {s.description}
-                          </option>
-                        ))}
-                      </select>
-                    </Field>
-                  </div>
-                  <Field label="Completed or issued on">
-                    <input type="date" name="issued_on" className={inputClass} />
-                  </Field>
-                  <Field label="Ends on (if printed)" hint="Only for cards or certificates with a printed end date. Leave empty for drills and other things the rules count per month, quarter or year: those count only for the period they were done in.">
-                    <input type="date" name="expires_on" className={inputClass} />
-                  </Field>
-                  <div className="sm:col-span-2">
-                    <Field label="Given by (optional)" hint="e.g. the training company">
-                      <input name="issuer_name" maxLength={120} className={inputClass} />
-                    </Field>
-                  </div>
-                  <div className="sm:col-span-2">
-                    <SubmitButton>Save record</SubmitButton>
-                  </div>
-                </ActionForm>
-              </details>
-            ) : null}
-          </Card>
-
-          <Card>
-            <CardHeader title="Uploaded documents" description="Uploads count only after an owner or admin checks them." />
-            {(docs.data ?? []).length === 0 ? (
-              <EmptyState title="No uploads yet" />
-            ) : (
-              <ul className="divide-y divide-slate-900/5">
-                {(docs.data ?? []).map((d) => (
-                  <li key={d.id} className="flex items-center justify-between gap-4 px-5 py-3 text-sm">
-                    <div>
-                      <p className="font-medium">Uploaded {formatMoment(d.created_at as string)}</p>
-                      {d.intended_credential_type ? (
-                        <p className="text-slate-500">For: {candidates.find((c) => c.credential_type === d.intended_credential_type)?.name ?? String(d.intended_credential_type)}</p>
-                      ) : null}
-                      <p className="text-slate-500">
-                        {d.rejection_reason ? String(d.rejection_reason) : d.original_deleted_at ? 'Original deleted (dates kept)' : ''}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-3">
-                      {d.status === 'awaiting_review' && editable ? (
-                        <Link className="text-sm font-medium text-brand hover:underline" href={`/app/review/${d.id}`}>
-                          Review
-                        </Link>
-                      ) : null}
-                      {d.status === 'verified' && editable ? (
-                        <Link className="text-sm font-medium text-brand hover:underline" href={`/app/review/${d.id}`}>
-                          Change or undo
-                        </Link>
-                      ) : null}
-                      <ToneBadge tone={d.status === 'verified' ? 'good' : d.status === 'awaiting_review' || d.status === 'awaiting_extraction' ? 'warn' : 'bad'}>
-                        {DOCUMENT_STATUS_LABELS[d.status as string] ?? String(d.status)}
-                      </ToneBadge>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            )}
-            {editable ? (
-              <div className="border-t border-slate-900/5 p-5">
-                <UploadForm
-                  action={uploadDocument}
-                  subjectId={subject.id}
-                  enabled={setup.ready}
-                  choices={choices}
-                  disabledNote="Uploads switch on once secure storage and virus scanning are set up. Until then, record trainings from your own files."
-                />
+          {grouped.other.credentials.length > 0 || grouped.other.documents.length > 0 ? (
+            <Card>
+              <CardHeader title="Other records and uploads" description="Not tied to any requirement above, e.g. an upload sent without saying what it is for." />
+              <div className="p-5 text-sm">
+                <RecordList credentials={grouped.other.credentials} documents={grouped.other.documents} editable={editable} typeName={typeName} countsUntil={countsUntil} />
               </div>
-            ) : null}
-          </Card>
+            </Card>
+          ) : null}
+
+          {editable ? (
+            <div id="upload" className="scroll-mt-6">
+              <Card>
+                <CardHeader title="Upload a document" description="Choose which requirement it is for. It counts only after an owner or admin approves it." />
+                <div className="p-5">
+                  <UploadForm
+                    action={uploadDocument}
+                    subjectId={subject.id}
+                    enabled={setup.ready}
+                    choices={choices}
+                    defaultChoice={uploadDefault}
+                    disabledNote="Uploads switch on once secure storage and virus scanning are set up. Until then, record trainings from your own files."
+                  />
+                </div>
+              </Card>
+            </div>
+          ) : null}
         </div>
 
         {/* Right: details, dates, links, access */}
@@ -515,5 +493,157 @@ export default async function SubjectPage({ params }: { params: Promise<{ sectio
         </div>
       </div>
     </>
+  );
+}
+
+/**
+ * RecordList — the records on file and uploads for one requirement (or
+ * for "Other records and uploads").
+ *
+ * Takes: the credentials and uploads to show, whether the person may make
+ * changes, the plain names of credential types, and the date the rules
+ * count each record until. Returns: one list. An upload that created a
+ * record is shown on that record's line (with "Change or undo"), so the
+ * same document never appears twice; other uploads (waiting, rejected...)
+ * get their own lines.
+ */
+function RecordList({
+  credentials,
+  documents,
+  editable,
+  typeName,
+  countsUntil,
+}: {
+  credentials: CredentialRow[];
+  documents: DocRow[];
+  editable: boolean;
+  typeName: Map<string, string>;
+  countsUntil: Map<string, string | null>;
+}) {
+  const docByCredential = new Map(documents.filter((d) => d.credential_id).map((d) => [d.credential_id!, d]));
+  // Uploads not shown on a record's line: waiting, rejected, refused, or
+  // approved but whose record is not in this list.
+  const shownCredentialIds = new Set(credentials.map((c) => c.id));
+  const looseDocs = documents.filter((d) => !d.credential_id || !shownCredentialIds.has(d.credential_id));
+  if (credentials.length === 0 && looseDocs.length === 0) {
+    return <p className="text-slate-500">Nothing on file or uploaded for this yet.</p>;
+  }
+  return (
+    <ul className="divide-y divide-slate-900/5 rounded-xl border border-slate-900/10">
+      {credentials.map((c) => {
+        const doc = docByCredential.get(c.id);
+        return (
+          <li key={c.id} className="flex items-center justify-between gap-4 px-4 py-2.5">
+            <div className="min-w-0">
+              <p className="font-medium">{typeName.get(c.credential_type) ?? humanize(c.credential_type)}</p>
+              <p className="text-slate-500">
+                {c.issued_on ? `Done ${formatDate(c.issued_on)}` : 'No completion date'}
+                {/* Prefer the date the rules use; fall back to the typed end date
+                    only when no requirement has counted this record. */}
+                {countsUntil.has(c.id)
+                  ? countsUntil.get(c.id)
+                    ? ` · counts until ${formatDate(countsUntil.get(c.id)!)}`
+                    : ' · does not expire'
+                  : c.expires_on
+                    ? ` · ends ${formatDate(c.expires_on)}`
+                    : ''}
+                {c.issuer_name ? ` · ${c.issuer_name}` : ''}
+                {doc ? ` · uploaded ${formatMoment(doc.created_at)}` : c.source_id ? ` · ${humanize(c.source_id)}` : ''}
+                {doc?.original_deleted_at ? ' · original deleted (dates kept)' : ''}
+              </p>
+            </div>
+            <div className="flex shrink-0 items-center gap-3">
+              {/* Only the upload behind a counting record can be changed or undone. */}
+              {doc && doc.status === 'verified' && editable ? (
+                <Link className="font-medium text-brand hover:underline" href={`/app/review/${doc.id}`}>
+                  Change or undo
+                </Link>
+              ) : null}
+              <ToneBadge tone={c.review_status === 'verified' && !c.replaced_by ? 'good' : c.review_status === 'rejected' ? 'bad' : c.replaced_by ? 'muted' : 'warn'}>
+                {c.replaced_by ? 'Replaced' : c.review_status === 'verified' ? LEVELS[c.verification_level] : humanize(c.review_status)}
+              </ToneBadge>
+            </div>
+          </li>
+        );
+      })}
+      {looseDocs.map((d) => (
+        <li key={d.id} className="flex items-center justify-between gap-4 px-4 py-2.5">
+          <div className="min-w-0">
+            <p className="font-medium">Upload, {formatMoment(d.created_at)}</p>
+            {d.rejection_reason ? <p className="text-slate-500">{d.rejection_reason}</p> : null}
+            {!d.rejection_reason && d.original_deleted_at ? <p className="text-slate-500">Original deleted</p> : null}
+          </div>
+          <div className="flex shrink-0 items-center gap-3">
+            {d.status === 'awaiting_review' && editable ? (
+              <Link className="font-medium text-brand hover:underline" href={`/app/review/${d.id}`}>
+                Review
+              </Link>
+            ) : null}
+            {d.status === 'verified' && editable ? (
+              <Link className="font-medium text-brand hover:underline" href={`/app/review/${d.id}`}>
+                Change or undo
+              </Link>
+            ) : null}
+            <ToneBadge tone={d.status === 'verified' ? 'good' : d.status === 'awaiting_review' || d.status === 'awaiting_extraction' ? 'warn' : 'bad'}>
+              {DOCUMENT_STATUS_LABELS[d.status] ?? d.status}
+            </ToneBadge>
+          </div>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/**
+ * RecordOwnFilesForm — "Record from your own files" for one requirement:
+ * the credential type is fixed to that requirement's, and only the
+ * operator's own sources that this requirement accepts are offered (both
+ * from the rule pack). The server checks it all again (recordCredential).
+ *
+ * Takes: the record id, the credential type and the allowed sources.
+ * Returns: the form.
+ */
+function RecordOwnFilesForm({
+  subjectId,
+  credentialType,
+  sources,
+}: {
+  subjectId: string;
+  credentialType: string;
+  sources: { id: string; description: string }[];
+}) {
+  return (
+    <ActionForm action={recordCredential} className="grid gap-4 px-4 pb-4 sm:grid-cols-2">
+      <input type="hidden" name="subject_id" value={subjectId} />
+      <input type="hidden" name="credential_type" value={credentialType} />
+      <div className="sm:col-span-2">
+        <Field label="Where the proof is kept">
+          <select name="source_id" required className={inputClass}>
+            {sources.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.description}
+              </option>
+            ))}
+          </select>
+        </Field>
+      </div>
+      <Field label="Completed or issued on">
+        <input type="date" name="issued_on" className={inputClass} />
+      </Field>
+      <Field
+        label="Ends on (if printed)"
+        hint="Only for cards or certificates with a printed end date. Leave empty for drills and other things the rules count per month, quarter or year: those count only for the period they were done in."
+      >
+        <input type="date" name="expires_on" className={inputClass} />
+      </Field>
+      <div className="sm:col-span-2">
+        <Field label="Given by (optional)" hint="e.g. the training company">
+          <input name="issuer_name" maxLength={120} className={inputClass} />
+        </Field>
+      </div>
+      <div className="sm:col-span-2">
+        <SubmitButton>Save record</SubmitButton>
+      </div>
+    </ActionForm>
   );
 }
