@@ -170,7 +170,8 @@ their access.
 | Name | What it is |
 |---|---|
 | `ANTHROPIC_API_KEY` | Claude API key, for the AI worker only |
-| `CLAMD_HOST`, `CLAMD_PORT` | Where the ClamAV scanner listens (default port 3310) |
+| `CLAMD_HOST`, `CLAMD_PORT` | Where the ClamAV scanner listens (default port 3310; the Fly.io scanner uses 3311) |
+| `CLAMD_TLS_CA`, `CLAMD_TLS_CERT`, `CLAMD_TLS_KEY` | Mutual-TLS certificates for the scanner connection; required unless the scanner is on 127.0.0.1 (see `scanner/README.md`) |
 | `RESEND_API_KEY`, `RESEND_FROM` | Email sending; `RESEND_FROM` on a domain with SPF, DKIM and DMARC |
 | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_MESSAGING_SERVICE_SID` | Text sending (A2P 10DLC registration per brand) |
 | `REMINDER_LINK_SECRET` | At least 32 random characters, for signing the links in reminder, confirm and stop emails |
@@ -197,8 +198,9 @@ checker has one expected warning: signed-in users can call
   app. Nothing here touches a live Supabase or Vercel account.
 - The storage bucket itself (see the note at the end of the migration), and
   the app's Supabase keys in Vercel.
-- A deployed ClamAV server (plan: the official `clamav/clamav` container on
-  a small host, reachable only privately).
+- A deployed ClamAV server. The server itself is in `scanner/` (official
+  `clamav/clamav` image behind stunnel with mutual TLS, for Fly.io); it is
+  live once the one-time setup in `scanner/README.md` is done.
 - A cloud key service (KMS) to hold the master key, which would also allow
   destroying one company's key on request. Today the key is an environment
   secret.

@@ -1,0 +1,61 @@
+# scanner.yml — builds and deploys the virus scanner (the scanner/ folder)
+# to Fly.io.
+#
+# WHEN IT RUNS
+#   - By hand: GitHub → Actions → "Scanner" → Run workflow.
+#   - Automatically when a change to scanner/ is merged into main.
+#   - Every Monday, to rebuild on the newest ClamAV 1.5 and Alpine security
+#     fixes (the Dockerfile runs "apk upgrade" on each build).
+#
+# WHAT IT NEEDS
+#   One repository secret, FLY_API_TOKEN: a Fly.io deploy token that can
+#   only deploy this one app (made with
+#   `fly tokens create deploy -a docredi-scanner`). The scanner's TLS
+#   certificates are NOT here; they live in Fly.io secrets (see
+#   scanner/README.md).
+#
+# Ordinary pull requests do not run this (no secret is needed to review a
+# change), and it does nothing until FLY_API_TOKEN exists.
+name: Scanner
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['scanner/**', '.github/workflows/scanner.yml']
+  schedule:
+    - cron: '17 9 * * 1' # Mondays 09:17 UTC (4:17 AM ET in winter)
+permissions:
+  contents: read
+# Never run two deploys at once.
+concurrency:
+  group: scanner-deploy
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Skip if Fly.io is not set up yet
+        id: ready
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: |
+          if [ -z "$FLY_API_TOKEN" ]; then
+            echo "FLY_API_TOKEN is not set; nothing to deploy yet."
+            echo "go=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "go=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.ready.outputs.go == 'true'
+      # Pinned to an exact commit of the official Fly.io action (tag 1.6),
+      # so a change upstream cannot slip into our deploys unnoticed.
+      - uses: superfly/flyctl-actions/setup-flyctl@ed8efb33836e8b2096c7fd3ba1c8afe303ebbff1
+        if: steps.ready.outputs.go == 'true'
+      - name: Deploy to Fly.io
+        if: steps.ready.outputs.go == 'true'
+        working-directory: scanner
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        # --remote-only: Fly.io builds the image on its own builder.
+        # --ha=false: one server is enough for now (a second would double the cost).
+        run: flyctl deploy --remote-only --ha=false
