@@ -42,6 +42,7 @@ const GOOD_READ: ReadOutcome = {
     confidence: 'high',
     instructions_detected: false,
     sensitive_numbers_visible: false,
+    matches_expected: null,
     notes: null,
   },
 };
@@ -81,7 +82,10 @@ describe('the upload pipeline', () => {
     const deps = setup();
     await processUpload(deps, upload(SAMPLE.pdf(), 'application/pdf'), candidatesFor(pack, 'person'));
     const request = deps.reader.requests[0]!;
-    expect(Object.keys(request).sort()).toEqual(['bytes', 'candidates', 'mediaType']);
+    // "expected" is the uploader's pick, and only ever one of the candidates
+    // (tests/documents/undo-and-first-check.test.ts); null here.
+    expect(Object.keys(request).sort()).toEqual(['bytes', 'candidates', 'expected', 'mediaType']);
+    expect(request.expected).toBeNull();
     expect(request.candidates.map((c) => c.credential_type)).toContain('mi-afc.dcs.cpr');
   });
 

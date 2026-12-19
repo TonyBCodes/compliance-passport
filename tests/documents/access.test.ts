@@ -42,7 +42,7 @@ async function keptDocument() {
     model: 'claude-opus-5-5',
     fields: {
       credential_type: 'mi-afc.dcs.cpr', issuer_name: 'Example CPR Training Co.', issued_on: '2026-11-02', expires_on: '2028-11-30',
-      confidence: 'high', instructions_detected: false, sensitive_numbers_visible: false, notes: null,
+      confidence: 'high', instructions_detected: false, sensitive_numbers_visible: false, matches_expected: null, notes: null,
     },
   });
   const upload = { company_id: 'company-1', subject_id: 'person-1', uploaded_by: 'user-1', claimed_type: null, bytes: SAMPLE.pdf() };

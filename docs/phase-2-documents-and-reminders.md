@@ -165,6 +165,35 @@ subject row, documents, credentials, results and access log, and nothing
 of anyone else's. They cannot change anything. Archiving the subject ends
 their access.
 
+## Saying what an upload is for, the AI first check, and fixing an approval (added Fri Dec 18, 2026, US Eastern)
+
+- **What is this for?** The upload box now has an optional list of the
+  requirements that apply to that person (from the rule pack). The pick is
+  saved as `documents.intended_credential_type`. It is only a hint: the
+  upload still waits for an owner or admin to approve it.
+- **AI first check.** When the uploader picked something, the AI reader is
+  also asked whether the document looks like it (`yes`, `no` or `unsure`,
+  saved in `document_extractions.matches_expected`).
+  `src/documents/first-check.ts` turns that, plus the dates read, into a
+  short verdict ("AI: looks right", "AI: check closely", "AI: probably
+  wrong") shown on the review queue and the review page. It also flags an
+  end date that has already passed. It never approves or rejects anything.
+  It needs `ANTHROPIC_API_KEY`; without it the page says "No AI check".
+- **Undo an approval.** On an approved upload (Review > Recently approved,
+  or "Change or undo" on the staff record), an owner or admin can undo the
+  approval with a reason. The credential is marked `rejected` (kept for the
+  audit trail, no longer counts) and the upload goes back to the queue with
+  a fresh 30 days.
+- **Change what it counts as.** The same page can move an approval to
+  another requirement, or fix its dates, in one step: a new verified
+  credential replaces the old one, which is marked `rejected`. Keeping or
+  deleting the original is worked out again for the new type.
+- **Enforced by the database too.** `app.guard_document_review`
+  (migration `20261226000000_upload_purpose_and_undo_approval.sql`) lets
+  only a signed-in person undo or change an approval, and marks the old
+  credential rejected itself, so an upload can never leave two counting
+  credentials behind.
+
 ## Settings (environment secrets, never in code)
 
 | Name | What it is |

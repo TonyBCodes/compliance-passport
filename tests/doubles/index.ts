@@ -76,8 +76,14 @@ export class InMemoryDocumentRepository implements DocumentRepository {
     this.credentials.push({ ...c, id });
     return { id };
   }
-  async listDocuments(filter: { statuses: DocumentRecord['status'][]; createdBefore: Date }): Promise<DocumentRecord[]> {
-    return this.documents.filter((d) => filter.statuses.includes(d.status) && d.created_at < filter.createdBefore);
+  async listDocuments(filter: { statuses: DocumentRecord['status'][]; waitingBefore: Date }): Promise<DocumentRecord[]> {
+    // "Waiting since" restarts when an approval is undone (see ports.ts).
+    return this.documents.filter((d) => filter.statuses.includes(d.status) && (d.returned_to_review_at ?? d.created_at) < filter.waitingBefore);
+  }
+  async rejectCredential(credentialId: string): Promise<void> {
+    const row = this.credentials.find((c) => c.id === credentialId);
+    // The in-memory row is typed "verified"; widen it to record the change.
+    if (row) (row as { review_status: string }).review_status = 'rejected';
   }
   async listKeptOriginals(): Promise<DocumentRecord[]> {
     return this.documents.filter((d) => d.status === 'verified' && d.storage_path !== null).map((d) => ({ ...d }));

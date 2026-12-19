@@ -9,13 +9,24 @@
  *   sending. Redrawing also drops the photo's hidden data (like GPS); the
  *   server strips it again anyway, because it never trusts the browser.
  *   PDFs are sent as they are and must be under 4 MB.
+ *
+ * "WHAT IS THIS DOCUMENT FOR?" (owner ask, Dec 18, 2026 ET)
+ *   The uploader can pick the requirement the document is meant for. It
+ *   is optional and only a hint: the AI uses it for a first check and the
+ *   reviewer sees it, but the upload still waits for approval.
  */
 'use client';
 
 import { useActionState, useRef, useState, useTransition } from 'react';
 import { UploadCloud } from 'lucide-react';
 import type { ActionState } from '@/app/app/action-state';
-import { buttonClass, Notice } from './ui';
+import { buttonClass, inputClass, Notice } from './ui';
+
+/** One entry in the "What is this for?" list (a rule pack credential type). */
+export interface UploadChoice {
+  credential_type: string;
+  name: string;
+}
 
 /** Longest side, in pixels, that photos are shrunk to. */
 const MAX_SIDE = 2000;
@@ -41,23 +52,27 @@ async function shrinkImage(file: File): Promise<File> {
 
 /**
  * UploadForm — takes the upload action, the record id, whether uploads are
- * switched on, and the note to show while they are not.
+ * switched on, the note to show while they are not, and the "What is this
+ * for?" choices (from the rule pack; the list is hidden when empty).
  */
 export function UploadForm({
   action,
   subjectId,
   enabled,
   disabledNote,
+  choices = [],
 }: {
   action: (prev: ActionState, form: FormData) => Promise<ActionState>;
   subjectId: string;
   enabled: boolean;
   disabledNote: string;
+  choices?: UploadChoice[];
 }) {
   const [state, formAction] = useActionState(action, {} as ActionState);
   const [localError, setLocalError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
   const input = useRef<HTMLInputElement>(null);
+  const purpose = useRef<HTMLSelectElement>(null);
 
   /** Runs when the person submits: shrink if needed, check size, send. */
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
@@ -75,6 +90,8 @@ export function UploadForm({
     const form = new FormData();
     form.set('subject_id', subjectId);
     form.set('file', file);
+    // Empty means "not sure": the reviewer will choose.
+    form.set('intended_credential_type', purpose.current?.value ?? '');
     startTransition(() => formAction(form));
   }
 
@@ -87,6 +104,19 @@ export function UploadForm({
       {localError ? <Notice tone="error">{localError}</Notice> : null}
       {state.error && !pending ? <Notice tone="error">{state.error}</Notice> : null}
       {state.message && !pending ? <Notice tone="success">{state.message}</Notice> : null}
+      {choices.length > 0 ? (
+        <label className="block text-sm">
+          <span className="mb-1 block font-medium text-slate-700">What is this document for?</span>
+          <select ref={purpose} name="intended_credential_type" defaultValue="" className={inputClass}>
+            <option value="">Not sure / something else</option>
+            {choices.map((c) => (
+              <option key={c.credential_type} value={c.credential_type}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : null}
       <label className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-slate-300 px-4 py-6 text-center text-sm text-slate-600 hover:border-brand/50">
         <UploadCloud className="size-6 text-brand" />
         <span>Choose a photo or PDF of the card or certificate</span>

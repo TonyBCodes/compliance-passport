@@ -37,6 +37,12 @@ export interface ExtractedFields {
   instructions_detected: boolean;
   /** True when an ID, license, card or Social Security number is visible (hint for the reviewer). */
   sensitive_numbers_visible: boolean;
+  /**
+   * The "first check": does the document look like what the uploader said
+   * it was for? yes / no / unsure, or null when the uploader did not say.
+   * Only a hint for the reviewer, like every other field here.
+   */
+  matches_expected: 'yes' | 'no' | 'unsure' | null;
   notes: string | null;
 }
 
@@ -68,6 +74,10 @@ export function modelOutputSchema(candidates: ExtractionCandidate[]) {
     sensitive_numbers_visible: z
       .boolean()
       .describe('True if a Social Security, driver license, state ID, bank or card number is visible on the document.'),
+    matches_expected: z
+      .enum(['yes', 'no', 'unsure'])
+      .nullable()
+      .describe('Only when an expected credential type is given: does the document look like that credential? Otherwise null.'),
     notes: z.string().nullable().describe('At most two short sentences for the human reviewer. No ID numbers.'),
   });
 }
@@ -110,16 +120,19 @@ function cleanText(value: string | null | undefined, max: number): string | null
  * cleanModelOutput — our own check of the model's answer.
  *
  * Takes: whatever the API parsed (typed as unknown on purpose: we assume
- * nothing) and the candidate list. Returns: clean ExtractedFields, or null
- * if the answer does not even have the right shape.
+ * nothing), the candidate list, and the credential type the uploader said
+ * it was for (or null). Returns: clean ExtractedFields, or null if the
+ * answer does not even have the right shape.
  * Rules:
+ *   - matches_expected is kept only when an expected type was given (the
+ *     model cannot "match" something we never asked about)
  *   - a credential type not in the candidate list becomes null
  *   - a date that is not real or not plausible becomes null, and the
  *     confidence drops to "low" so the reviewer looks closely
  *   - an end date before the issue date: both kept, confidence "low", and
  *     a note added, because a person must decide which is wrong
  */
-export function cleanModelOutput(raw: unknown, candidates: ExtractionCandidate[]): ExtractedFields | null {
+export function cleanModelOutput(raw: unknown, candidates: ExtractionCandidate[], expected: string | null = null): ExtractedFields | null {
   const parsed = modelOutputSchema(candidates).safeParse(raw);
   if (!parsed.success) return null;
   const out = parsed.data;
@@ -157,6 +170,8 @@ export function cleanModelOutput(raw: unknown, candidates: ExtractionCandidate[]
     confidence,
     instructions_detected: out.instructions_detected,
     sensitive_numbers_visible: out.sensitive_numbers_visible,
+    // Older answers (and tests) may leave the field out; that means "not asked".
+    matches_expected: expected ? (out.matches_expected ?? null) : null,
     notes: notes.length > 0 ? notes.join(' ').slice(0, MAX_NOTES) : null,
   };
 }

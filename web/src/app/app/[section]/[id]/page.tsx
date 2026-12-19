@@ -16,7 +16,7 @@
  */
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { candidatesFor } from '@engine-src/extraction/candidates';
+import { candidatesFor, uploadChoices } from '@engine-src/extraction/candidates';
 import { loadCompanySnapshot } from '@/lib/data/compliance';
 import { canEdit, requireMembership } from '@/lib/data/workspace';
 import { DOCUMENT_STATUS_LABELS, formatDate, formatMoment, friendlyReason, humanize, relativeDays, worstStatus } from '@/lib/format';
@@ -67,6 +67,12 @@ export default async function SubjectPage({ params }: { params: Promise<{ sectio
   const results = evaluated?.results ?? [];
   const byId = new Map(snapshot.subjects.map((s) => [s.id, s]));
   const candidates = candidatesFor(snapshot.pack, subject.kind);
+  // "What is this for?" choices in the upload box: only what applies here.
+  const choices = uploadChoices(
+    snapshot.pack,
+    subject.kind,
+    results.filter((r) => r.status !== 'not_applicable').map((r) => r.requirement_id),
+  );
   const typeName = new Map(candidates.map((c) => [c.credential_type, c.name]));
   const operatorSources = pack.sources.filter((s) => s.held_by === 'operator');
   // Credential types that can be recorded from the operator's own files:
@@ -106,7 +112,7 @@ export default async function SubjectPage({ params }: { params: Promise<{ sectio
   const [docs, invites, contacts] = await Promise.all([
     session.supabase
       .from('documents')
-      .select('id, status, rejection_reason, created_at, reviewed_at, credential_id, original_deleted_at')
+      .select('id, status, rejection_reason, created_at, reviewed_at, credential_id, original_deleted_at, intended_credential_type')
       .eq('subject_id', subject.id)
       .order('created_at', { ascending: false })
       .limit(30),
@@ -273,6 +279,9 @@ export default async function SubjectPage({ params }: { params: Promise<{ sectio
                   <li key={d.id} className="flex items-center justify-between gap-4 px-5 py-3 text-sm">
                     <div>
                       <p className="font-medium">Uploaded {formatMoment(d.created_at as string)}</p>
+                      {d.intended_credential_type ? (
+                        <p className="text-slate-500">For: {candidates.find((c) => c.credential_type === d.intended_credential_type)?.name ?? String(d.intended_credential_type)}</p>
+                      ) : null}
                       <p className="text-slate-500">
                         {d.rejection_reason ? String(d.rejection_reason) : d.original_deleted_at ? 'Original deleted (dates kept)' : ''}
                       </p>
@@ -281,6 +290,11 @@ export default async function SubjectPage({ params }: { params: Promise<{ sectio
                       {d.status === 'awaiting_review' && editable ? (
                         <Link className="text-sm font-medium text-brand hover:underline" href={`/app/review/${d.id}`}>
                           Review
+                        </Link>
+                      ) : null}
+                      {d.status === 'verified' && editable ? (
+                        <Link className="text-sm font-medium text-brand hover:underline" href={`/app/review/${d.id}`}>
+                          Change or undo
                         </Link>
                       ) : null}
                       <ToneBadge tone={d.status === 'verified' ? 'good' : d.status === 'awaiting_review' || d.status === 'awaiting_extraction' ? 'warn' : 'bad'}>
@@ -293,7 +307,13 @@ export default async function SubjectPage({ params }: { params: Promise<{ sectio
             )}
             {editable ? (
               <div className="border-t border-slate-900/5 p-5">
-                <UploadForm action={uploadDocument} subjectId={subject.id} enabled={setup.ready} disabledNote="Uploads switch on once secure storage and virus scanning are set up. Until then, record trainings from your own files." />
+                <UploadForm
+                  action={uploadDocument}
+                  subjectId={subject.id}
+                  enabled={setup.ready}
+                  choices={choices}
+                  disabledNote="Uploads switch on once secure storage and virus scanning are set up. Until then, record trainings from your own files."
+                />
               </div>
             ) : null}
           </Card>
