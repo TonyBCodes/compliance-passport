@@ -32,6 +32,13 @@ const SECURITY_HEADERS = [
   // features, so the browser should refuse them even if a bug asked.
   // (Photos are picked with a normal file box, which needs none of these.)
   { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()' },
+  // Always use HTTPS for this site AND every docredi.com sub-address, for
+  // two years. Vercel already sends this header without
+  // "includeSubDomains"; adding it means a sign-in cookie can never be
+  // sent over plain HTTP to a sub-address someone tricks a browser into
+  // visiting (security audit, Dec 18, 2026 ET). "preload" (asking browsers
+  // to build this in) is left out on purpose: it is very hard to undo.
+  { key: 'Strict-Transport-Security', value: 'max-age=63072000; includeSubDomains' },
 ];
 
 /**

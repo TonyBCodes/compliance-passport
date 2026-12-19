@@ -7,6 +7,8 @@
  *   - SupabaseReminderRepository  the job's database calls (see run.ts)
  *   - sendContactConfirmation()   the "please confirm" email for a new address
  *   - loadContactForLink()        checks a confirm/stop link against the database
+ *   - reserveInviteEmail()        counts a staff or team invite email against
+ *                                 the daily caps before it is sent
  *
  * WHY THE SERVER KEY
  *   The job runs with nobody signed in: it reads every company's records to
@@ -226,7 +228,7 @@ export class SupabaseReminderRepository implements ReminderRepository {
   }
 
   /** reserveSend — asks the database's daily caps (reserve_email_send). */
-  async reserveSend(companyId: string, address: string, kind: 'reminder' | 'contact_confirm'): Promise<ReserveResult> {
+  async reserveSend(companyId: string, address: string, kind: 'reminder' | 'contact_confirm' | 'invite'): Promise<ReserveResult> {
     const { data, error } = await this.db.rpc('reserve_email_send', { p_company_id: companyId, p_address: address, p_kind: kind });
     if (error) throw new Error(`Could not check the daily email limits: ${error.message}`);
     return data as ReserveResult;
@@ -341,3 +343,40 @@ export async function sendContactConfirmation(contactId: string): Promise<{ sent
   }
   return { sent: true };
 }
+
+/**
+ * reserveInviteEmail — asks the database's daily caps whether we may email
+ * an invite (staff or team) to this address now, and counts it if so.
+ *
+ * Takes: the company and the address. Returns: null when the email may go,
+ * or a short plain-English reason why not (shown to the owner or admin,
+ * who then gets the link to copy instead).
+ *
+ * WHY (security audit, Dec 18, 2026 ET)
+ *   Anyone can sign up for free. Without this, invites were the one kind
+ *   of email from our domain with no daily cap, so a stranger could use
+ *   them to send lots of email to people who never asked for it. Invites
+ *   now share the reminder caps (4 a day per address across all companies)
+ *   plus 50 invite emails per company a day (migration 20261227000000),
+ *   and never go to an address that asked the company to stop.
+ * If the check itself fails (for example the server key is not set), the
+ * email is not sent: failing towards "copy the link" is always safe.
+ */
+export async function reserveInviteEmail(companyId: string, address: string): Promise<string | null> {
+  try {
+    const verdict = await new SupabaseReminderRepository(serverClient()).reserveSend(companyId, address, 'invite');
+    if (verdict === 'ok') return null;
+    return INVITE_REFUSALS[verdict] ?? INVITE_REFUSALS.failed!;
+  } catch {
+    return INVITE_REFUSALS.failed!;
+  }
+}
+
+/** Why an invite email was not sent, in plain English. */
+const INVITE_REFUSALS: Record<string, string> = {
+  stopped: 'This address asked not to get emails from your company, so we did not email it.',
+  address_limit: 'This address has had several emails from us today, so we did not email it again.',
+  company_limit: 'Your company has sent its daily limit of emails.',
+  invite_company_limit: 'Your company has emailed 50 invites today, the daily limit.',
+  failed: 'The email could not be sent just now.',
+};

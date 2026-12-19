@@ -17,6 +17,7 @@
  *     - 4 emails per address per day, counted across ALL companies
  *     - 300 per company per day
  *     - 2 "please confirm" emails per address, 25 per company, per day
+ *     - 50 invite emails per company per day (20261227000000)
  *   Who may call the server functions: only the server.
  *   The app's fingerprint matches the database's.
  * Runs on an in-memory Postgres (PGlite); no live accounts are touched.
@@ -74,7 +75,7 @@ async function contact(id: string) {
 }
 
 /** Asks the caps as the server; returns the one-word answer. */
-async function reserve(company: string, address: string, kind: 'reminder' | 'contact_confirm' = 'reminder'): Promise<string> {
+async function reserve(company: string, address: string, kind: 'reminder' | 'contact_confirm' | 'invite' = 'reminder'): Promise<string> {
   await asServer();
   const [r] = await rows<{ v: string }>(`select public.reserve_email_send($1, $2, $3) as v`, [company, address, kind]);
   return r!.v;
@@ -221,6 +222,25 @@ describe('daily caps', () => {
     expect(await reserve(companyA, 'one-more@example.com', 'contact_confirm')).toBe('confirm_company_limit');
     // Ordinary reminders still flow.
     expect(await reserve(companyA, 'one-more@example.com', 'reminder')).toBe('ok');
+  });
+
+  // Security audit, Dec 18, 2026 (US Eastern), migration 20261227000000:
+  // staff and team invite emails are counted too, so free sign-ups can't
+  // use invites to send unlimited email from our domain.
+  it('allows 50 invite emails per company per day, and counts them per address too', async () => {
+    for (let i = 0; i < 50; i++) expect(await reserve(companyA, `inv${i}@example.com`, 'invite')).toBe('ok');
+    expect(await reserve(companyA, 'inv-extra@example.com', 'invite')).toBe('invite_company_limit');
+    // Other kinds of email still flow for that company.
+    expect(await reserve(companyA, 'inv-extra@example.com', 'reminder')).toBe('ok');
+    // The 4-a-day limit per address applies to invites as well.
+    for (let i = 0; i < 4; i++) expect(await reserve(companyB, 'invitee@example.com', 'invite')).toBe('ok');
+    expect(await reserve(companyB, 'invitee@example.com', 'invite')).toBe('address_limit');
+  });
+
+  it('never sends an invite to an address that asked the company to stop', async () => {
+    await asServer();
+    await rows(`insert into email_suppressions (company_id, address_hash, reason) values ($1, app.email_fingerprint('no-thanks@example.com'), 'stopped')`, [companyB]);
+    expect(await reserve(companyB, 'no-thanks@example.com', 'invite')).toBe('stopped');
   });
 
   it('allows 300 emails per company per day', async () => {

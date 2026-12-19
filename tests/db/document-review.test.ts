@@ -127,7 +127,9 @@ describe('uploads stay pending until a person verifies them', () => {
     await asUser(OWNER_A);
     await expect(
       rows(`update documents set status = 'verified', reviewed_by = $2 where id = $1`, [doc, OWNER_A]),
-    ).rejects.toThrow(/check constraint/);
+      // Since 20261227000000 the review guard refuses this first, with a
+      // plain reason; the table's check constraint is the second lock.
+    ).rejects.toThrow(/verified credential for the same person|check constraint/);
   });
 
   it('nobody can claim someone else made the decision', async () => {
@@ -461,6 +463,77 @@ describe('undoing or changing an approval', () => {
     const replacement = await newCredential(OWNER_A);
     await asServer();
     await expect(rows(`update documents set credential_id = $2 where id = $1`, [doc, replacement])).rejects.toThrow(/only a signed-in person can change/);
+  });
+});
+
+// Security audit, Dec 18, 2026 (US Eastern), migration 20261227000000:
+// the record of a decision can't be quietly rewritten afterwards.
+describe('the review record stays true after the decision', () => {
+  /** An approved upload, plus its credential (helper shared with the tests above). */
+  async function approved(): Promise<{ doc: string; cred: string }> {
+    const doc = await newPendingDocument();
+    const cred = await newCredential(OWNER_A);
+    await asUser(OWNER_A);
+    await rows(`update documents set status = 'verified', reviewed_by = $2, credential_id = $3 where id = $1`, [doc, OWNER_A, cred]);
+    return { doc, cred };
+  }
+
+  it('nobody can change who approved an upload afterwards', async () => {
+    const { doc } = await approved();
+    await asUser(OWNER_A);
+    await expect(rows(`update documents set reviewed_by = $2 where id = $1`, [doc, VIEWER_A])).rejects.toThrow(/can only change by approving/);
+    const [after] = await rows<{ reviewed_by: string }>(`select reviewed_by from documents where id = $1`, [doc]);
+    expect(after!.reviewed_by).toBe(OWNER_A);
+  });
+
+  it('nobody can edit the review note without making a decision', async () => {
+    const { doc } = await approved();
+    await asUser(OWNER_A);
+    await expect(rows(`update documents set review_note = 'looked fine' where id = $1`, [doc])).rejects.toThrow(/can only change by approving/);
+  });
+
+  it('an upload still waiting cannot be attached to a credential without a decision', async () => {
+    const doc = await newPendingDocument();
+    const cred = await newCredential(OWNER_A);
+    await asUser(OWNER_A);
+    await expect(rows(`update documents set credential_id = $2 where id = $1`, [doc, cred])).rejects.toThrow(/can only change by approving/);
+  });
+
+  it("an approval cannot point at another person's credential", async () => {
+    const doc = await newPendingDocument();
+    await asUser(OWNER_A);
+    const [other] = await rows<{ id: string }>(
+      `insert into subjects (company_id, kind, display_name, time_zone) values ($1, 'person', 'Another worker', 'America/Detroit') returning id`,
+      [companyA],
+    );
+    const [theirs] = await rows<{ id: string }>(
+      `insert into credentials (company_id, subject_id, credential_type, issuer_time_zone, review_status, verification_level) values ($1, $2, 'mi-afc.dcs.cpr', 'America/Detroit', 'verified', 3) returning id`,
+      [companyA, other!.id],
+    );
+    await expect(
+      rows(`update documents set status = 'verified', reviewed_by = $2, credential_id = $3 where id = $1`, [doc, OWNER_A, theirs!.id]),
+    ).rejects.toThrow(/verified credential for the same person/);
+  });
+
+  it('the normal decisions still work: approve with a note, change, undo', async () => {
+    const doc = await newPendingDocument();
+    const cred = await newCredential(OWNER_A);
+    await asUser(OWNER_A);
+    await rows(`update documents set status = 'verified', reviewed_by = $2, credential_id = $3, review_note = 'ok' where id = $1`, [doc, OWNER_A, cred]);
+    const replacement = await newCredential(OWNER_A);
+    await asUser(OWNER_A);
+    await rows(`update documents set credential_id = $2, reviewed_by = $3, review_note = 'moved' where id = $1`, [doc, replacement, OWNER_A]);
+    await rows(`update documents set status = 'awaiting_review' where id = $1`, [doc]);
+    const [after] = await rows<{ status: string }>(`select status from documents where id = $1`, [doc]);
+    expect(after!.status).toBe('awaiting_review');
+  });
+
+  it('the server can still do its housekeeping (deleting an original)', async () => {
+    const { doc } = await approved();
+    await asServer();
+    await rows(`update documents set storage_path = null, original_deleted_at = now() where id = $1`, [doc]);
+    const [after] = await rows<{ storage_path: string | null }>(`select storage_path from documents where id = $1`, [doc]);
+    expect(after!.storage_path).toBeNull();
   });
 });
 
