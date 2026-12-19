@@ -48,6 +48,20 @@ npm run build
 2. In Vercel: create a project with **Root Directory = `web`**, and add the
    three environment variables from `.env.example`.
 
+## Forgot password
+
+`/login` has a "Forgot password?" link to `/forgot-password`, which emails a
+one-time link to `/reset-password` where the person picks a new password.
+Code: `src/app/auth/actions.ts` (requestPasswordReset, setNewPassword) and
+`src/lib/password-reset.ts` (checks, tested in `tests/password-reset.test.ts`).
+
+One live step (owner, by hand): in Supabase, Authentication > Emails >
+Reset password, set the subject to "Reset your Docredi password" and paste
+`supabase/templates/reset-password.html` as the message body. Until then the
+flow still works with Supabase's default email, but only when the link is
+opened in the same browser that asked for it, and email scanners can use up
+the link before the person clicks it.
+
 ## The dashboard (/app)
 
 After logging in, owners and admins manage their company; invited workers

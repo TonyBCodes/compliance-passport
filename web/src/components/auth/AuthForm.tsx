@@ -8,6 +8,7 @@
 'use client';
 
 import { useActionState } from 'react';
+import Link from 'next/link';
 import { Loader2 } from 'lucide-react';
 import type { AuthFormState } from '@/app/auth/actions';
 
@@ -59,9 +60,23 @@ export function AuthForm({ action, mode, next, initialError, invited = false }: 
         Work email
         <input name="email" type="email" required autoComplete="email" placeholder="you@company.com" className={INPUT} />
       </label>
-      <label className="block text-sm font-medium">
-        Password
+      {/* The password box. On the log-in page a "Forgot password?" link sits
+          on the same line as the label, where people look when they get
+          stuck. The link is kept OUTSIDE the <label> so screen readers read
+          the box's name as just "Password". */}
+      <div>
+        <div className="flex items-baseline justify-between">
+          <label htmlFor="auth-password" className="text-sm font-medium">
+            Password
+          </label>
+          {!isSignup && (
+            <Link href="/forgot-password" className="text-sm font-medium text-brand hover:underline">
+              Forgot password?
+            </Link>
+          )}
+        </div>
         <input
+          id="auth-password"
           name="password"
           type="password"
           required
@@ -70,7 +85,7 @@ export function AuthForm({ action, mode, next, initialError, invited = false }: 
           placeholder={isSignup ? 'At least 10 characters' : '••••••••••'}
           className={INPUT}
         />
-      </label>
+      </div>
       {next && <input type="hidden" name="next" value={next} />}
 
       {state.error && (
