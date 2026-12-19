@@ -7,6 +7,7 @@
  * gives them their own rows only (plus the home they work at, which some
  * rules depend on); they cannot see coworkers or change any record.
  */
+import { uploadChoices } from '@engine-src/extraction/candidates';
 import { loadCompanySnapshot } from '@/lib/data/compliance';
 import { getSession } from '@/lib/data/workspace';
 import { DOCUMENT_STATUS_LABELS, formatDate, formatMoment, relativeDays } from '@/lib/format';
@@ -35,11 +36,15 @@ export default async function MyDocuments({ searchParams }: { searchParams: Prom
       const evaluated = snapshot?.evaluated.get(link.subject_id);
       const { data: docs } = await session.supabase
         .from('documents')
-        .select('id, status, rejection_reason, created_at')
+        .select('id, status, rejection_reason, created_at, intended_credential_type')
         .eq('subject_id', link.subject_id)
         .order('created_at', { ascending: false })
         .limit(20);
-      return { link, evaluated, docs: docs ?? [] };
+      // "What is this for?" choices: only what applies to this person.
+      const applicable = (evaluated?.results ?? []).filter((r) => r.status !== 'not_applicable').map((r) => r.requirement_id);
+      const kind = snapshot?.subjects.find((s) => s.id === link.subject_id)?.kind;
+      const choices = snapshot && kind ? uploadChoices(snapshot.pack, kind, applicable) : [];
+      return { link, evaluated, docs: docs ?? [], choices };
     }),
   );
 
@@ -63,7 +68,7 @@ export default async function MyDocuments({ searchParams }: { searchParams: Prom
         </Card>
       ) : null}
 
-      {sections.map(({ link, evaluated, docs }) => (
+      {sections.map(({ link, evaluated, docs, choices }) => (
         <div key={link.subject_id} className="mb-10 grid gap-6 lg:grid-cols-3">
           <Card className="lg:col-span-2">
             <CardHeader title={link.display_name} description={companyName.get(link.company_id)} />
@@ -89,7 +94,13 @@ export default async function MyDocuments({ searchParams }: { searchParams: Prom
             <Card>
               <CardHeader title="Upload a document" description="Your employer checks it before it counts." />
               <div className="p-5">
-                <UploadForm action={uploadDocument} subjectId={link.subject_id} enabled={setup.ready} disabledNote="Uploading is not switched on yet. Please give your documents to your employer for now." />
+                <UploadForm
+                  action={uploadDocument}
+                  subjectId={link.subject_id}
+                  enabled={setup.ready}
+                  choices={choices}
+                  disabledNote="Uploading is not switched on yet. Please give your documents to your employer for now."
+                />
               </div>
             </Card>
             <Card>
@@ -104,6 +115,9 @@ export default async function MyDocuments({ searchParams }: { searchParams: Prom
                         <span>{formatMoment(d.created_at as string)}</span>
                         <ToneBadge tone={d.status === 'verified' ? 'good' : d.status === 'awaiting_review' ? 'warn' : 'bad'}>{DOCUMENT_STATUS_LABELS[d.status as string] ?? String(d.status)}</ToneBadge>
                       </div>
+                      {d.intended_credential_type ? (
+                        <p className="mt-1 text-slate-500">For: {choices.find((c) => c.credential_type === d.intended_credential_type)?.name ?? String(d.intended_credential_type)}</p>
+                      ) : null}
                       {d.rejection_reason ? <p className="mt-1 text-slate-500">{String(d.rejection_reason)}</p> : null}
                     </li>
                   ))}

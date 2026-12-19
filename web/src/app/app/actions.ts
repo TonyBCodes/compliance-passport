@@ -2,7 +2,7 @@
  * actions.ts — the dashboard's "do something" steps, run on the server:
  * set up a company, add homes and staff, record dates and trainings,
  * invite a worker (by email or by a link to copy), upload a document,
- * approve or reject an upload.
+ * approve or reject an upload, undo an approval or change what it counts as.
  *
  * SAFETY RULES EVERY ACTION FOLLOWS
  *   - Reads and writes go through the signed-in person's own Supabase
@@ -25,7 +25,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { revalidatePath } from 'next/cache';
 import { cookies, headers } from 'next/headers';
 import { redirect } from 'next/navigation';
-import { approveUpload, checkReviewedValues, rejectUpload, ReviewError } from '@engine-src/documents/review';
+import { approveUpload, changeApproval, checkReviewedValues, rejectUpload, ReviewError, undoApproval } from '@engine-src/documents/review';
 import { processUpload } from '@engine-src/documents/pipeline';
 import { candidatesFor } from '@engine-src/extraction/candidates';
 import { composeInviteEmail } from '@engine-src/invites/invite-email';
@@ -1119,7 +1119,9 @@ export async function forgetTeamInvite(): Promise<void> {
  * Who may upload: an owner/admin of the record's company, or the worker
  * the record belongs to (their own documents). Checked as the person
  * first; the server key is used only after that.
- * Form fields: subject_id, file.
+ * Form fields: subject_id, file, intended_credential_type (optional: what
+ * the uploader says the document is for; must be one of the pack's
+ * credential types for this kind of record, or it is refused).
  */
 export async function uploadDocument(_prev: ActionState, form: FormData): Promise<ActionState> {
   const setup = documentSetup();
@@ -1144,6 +1146,15 @@ export async function uploadDocument(_prev: ActionState, form: FormData): Promis
 
   const chosen = await companyPack(session, subject.company_id as string);
   if (!chosen) return { error: 'This company has no rule pack turned on yet.' };
+  const candidates = candidatesFor(chosen.pack, subject.kind as string);
+
+  // "What is this for?" is optional, but if given it must be one of the
+  // pack's own types (the form only offers those; this stops a crafted
+  // request from saving anything else).
+  const intended = text(form, 'intended_credential_type') || null;
+  if (intended && !candidates.some((c) => c.credential_type === intended)) {
+    return { error: 'Please choose what the document is for from the list.' };
+  }
 
   const services = documentServices();
   const { document } = await processUpload(
@@ -1154,8 +1165,9 @@ export async function uploadDocument(_prev: ActionState, form: FormData): Promis
       uploaded_by: session.userId,
       claimed_type: file.type || null,
       bytes: new Uint8Array(await file.arrayBuffer()),
+      intended_credential_type: intended,
     },
-    candidatesFor(chosen.pack, subject.kind as string),
+    candidates,
   );
 
   revalidatePath('/app', 'layout');
@@ -1192,14 +1204,7 @@ export async function approveDocument(_prev: ActionState, form: FormData): Promi
         reviewerUserId: session.userId,
         pack,
         subjectKind: subject.kind,
-        values: {
-          credential_type: text(form, 'credential_type'),
-          issuer_name: text(form, 'issuer_name').slice(0, 120) || null,
-          issued_on: text(form, 'issued_on') || null,
-          expires_on: text(form, 'expires_on') || null,
-          issuer_time_zone: subject.time_zone,
-          source_id: text(form, 'source_id'),
-        },
+        values: reviewedValuesFrom(form, subject.time_zone),
         sensitiveNumbersVisible: form.get('sensitive') === 'on',
         note: text(form, 'note').slice(0, 500) || undefined,
       },
@@ -1237,6 +1242,93 @@ export async function rejectDocument(_prev: ActionState, form: FormData): Promis
   }
   revalidatePath('/app', 'layout');
   redirect('/app/review?done=rejected');
+}
+
+/**
+ * reviewedValuesFrom — takes the review form and the record's time zone,
+ * returns the values the reviewer confirmed. Shared by approve and change.
+ */
+function reviewedValuesFrom(form: FormData, timeZone: string) {
+  return {
+    credential_type: text(form, 'credential_type'),
+    issuer_name: text(form, 'issuer_name').slice(0, 120) || null,
+    issued_on: text(form, 'issued_on') || null,
+    expires_on: text(form, 'expires_on') || null,
+    issuer_time_zone: timeZone,
+    source_id: text(form, 'source_id'),
+  };
+}
+
+/**
+ * undoDocumentApproval — takes back an approval made by mistake (owner
+ * ask, Dec 18, 2026 ET). The record it created stops counting at once and
+ * the upload goes back to the review queue (see undoApproval in
+ * src/documents/review.ts). Owners and admins only.
+ * Form fields: document_id, reason.
+ */
+export async function undoDocumentApproval(_prev: ActionState, form: FormData): Promise<ActionState> {
+  const ctx = await editor();
+  if ('error' in ctx) return ctx;
+  const { session, membership } = ctx;
+  if (!documentSetup().ready) return { error: 'Uploads are not switched on yet.' };
+  const services = documentServices();
+
+  const documentId = text(form, 'document_id');
+  const doc = await services.repo.getDocument(documentId);
+  if (!doc || doc.company_id !== membership.company_id) return { error: 'Document not found.' };
+
+  try {
+    await undoApproval(
+      { repo: new ReviewRepository(services.server, session.supabase), store: services.store },
+      { documentId, reviewerUserId: session.userId, reason: text(form, 'reason').slice(0, 300) },
+    );
+  } catch (err) {
+    if (err instanceof ReviewError) return { error: err.message };
+    return { error: err instanceof Error ? err.message : 'Could not undo this approval.' };
+  }
+  revalidatePath('/app', 'layout');
+  // Straight back to the same upload, now waiting for review again.
+  redirect(`/app/review/${documentId}?done=undone`);
+}
+
+/**
+ * changeDocumentApproval — moves an approved upload to another
+ * requirement, or fixes its dates, in one step (see changeApproval in
+ * src/documents/review.ts). Owners and admins only.
+ * Form fields: the same as approveDocument.
+ */
+export async function changeDocumentApproval(_prev: ActionState, form: FormData): Promise<ActionState> {
+  const ctx = await editor();
+  if ('error' in ctx) return ctx;
+  const { session, membership, pack } = ctx;
+  if (!documentSetup().ready) return { error: 'Uploads are not switched on yet.' };
+  const services = documentServices();
+
+  const documentId = text(form, 'document_id');
+  const doc = await services.repo.getDocument(documentId);
+  if (!doc || doc.company_id !== membership.company_id) return { error: 'Document not found.' };
+  const subject = await loadSubject(session, membership.company_id, doc.subject_id);
+  if (!subject) return { error: 'Record not found.' };
+
+  try {
+    await changeApproval(
+      { repo: new ReviewRepository(services.server, session.supabase), store: services.store },
+      {
+        documentId,
+        reviewerUserId: session.userId,
+        pack,
+        subjectKind: subject.kind,
+        values: reviewedValuesFrom(form, subject.time_zone),
+        sensitiveNumbersVisible: form.get('sensitive') === 'on',
+        note: text(form, 'note').slice(0, 500) || undefined,
+      },
+    );
+  } catch (err) {
+    if (err instanceof ReviewError) return { error: err.message };
+    return { error: err instanceof Error ? err.message : 'Could not change this approval.' };
+  }
+  revalidatePath('/app', 'layout');
+  redirect(`/app/review/${documentId}?done=changed`);
 }
 
 // ---------------------------------------------------------------------------

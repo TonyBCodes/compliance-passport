@@ -2,8 +2,9 @@
  * claude-reader.ts — the isolated AI worker that reads dates from a document.
  *
  * WHAT "ISOLATED" MEANS HERE (security baseline, "Document pipeline and AI")
- *   - Inputs: only the file's bytes, its type, and the list of credential
- *     types it may choose from. No company name, no person's name, no
+ *   - Inputs: only the file's bytes, its type, the list of credential
+ *     types it may choose from, and (when the uploader said) which one of
+ *     those it is expected to be. No company name, no person's name, no
  *     database connection, no storage access, no other customer's data.
  *     This file imports nothing from the database, storage or reminder
  *     code; tests/extraction/isolation.test.ts fails if that ever changes.
@@ -43,6 +44,12 @@ export interface ReadRequest {
   bytes: Uint8Array;
   mediaType: AllowedMediaType;
   candidates: ExtractionCandidate[];
+  /**
+   * The credential type the uploader said this is for (one of the
+   * candidates), so the worker can also do a "first check" that the
+   * document matches. null or missing when they did not say.
+   */
+  expected?: string | null;
 }
 
 /**
@@ -105,7 +112,7 @@ export function buildReadParams(request: ReadRequest, model = DEFAULT_MODEL): Pa
         role: 'user',
         // The document first, then our instruction, as separate blocks:
         // the document's text never becomes part of our instruction.
-        content: [fileBlock, { type: 'text', text: buildUserInstruction(request.candidates) }],
+        content: [fileBlock, { type: 'text', text: buildUserInstruction(request.candidates, request.expected ?? null) }],
       },
     ],
     // Deliberately no "tools", "mcp_servers" or "container": the worker
@@ -147,7 +154,7 @@ export class ClaudeDateReader implements DateReader {
       return { outcome: 'unreadable', model: response.model, message: 'The date reader ran out of room before finishing.' };
     }
 
-    const fields = cleanModelOutput(response.parsed_output, request.candidates);
+    const fields = cleanModelOutput(response.parsed_output, request.candidates, request.expected ?? null);
     if (!fields) {
       return { outcome: 'unreadable', model: response.model, message: 'The date reader did not return a usable answer.' };
     }

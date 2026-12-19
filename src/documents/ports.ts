@@ -54,6 +54,13 @@ export interface DocumentRecord {
   retention_rule: DocumentRetention | null;
   /** Last day to keep the original. null while waiting for an event (e.g. employment end). */
   retain_until: string | null;
+  /**
+   * What the uploader said this is for (a pack credential type), or null.
+   * Only a hint for the AI first check and the reviewer.
+   */
+  intended_credential_type: string | null;
+  /** When a reviewer last undid the approval and sent it back to the queue. */
+  returned_to_review_at: Date | null;
   created_at: Date;
 }
 
@@ -101,8 +108,18 @@ export interface DocumentRepository {
   insertExtraction(e: Omit<ExtractionRecord, 'id' | 'created_at'>): Promise<ExtractionRecord>;
   latestExtraction(documentId: string): Promise<ExtractionRecord | null>;
   insertCredential(c: NewCredential): Promise<{ id: string }>;
-  /** Documents in one of the statuses that arrived before the given moment. */
-  listDocuments(filter: { statuses: DocumentStatus[]; createdBefore: Date }): Promise<DocumentRecord[]>;
+  /**
+   * Documents in one of the statuses that have been waiting since before
+   * the given moment. "Waiting since" is returned_to_review_at when an
+   * approval was undone, otherwise created_at.
+   */
+  listDocuments(filter: { statuses: DocumentStatus[]; waitingBefore: Date }): Promise<DocumentRecord[]>;
+  /**
+   * Marks a credential "rejected" so it no longer counts. Used when an
+   * approval is undone or changed. The database's review guard does the
+   * same on its own; doing it here too keeps the in-memory tests honest.
+   */
+  rejectCredential(credentialId: string): Promise<void>;
   /** Verified documents whose original file is still stored. */
   listKeptOriginals(): Promise<DocumentRecord[]>;
   /** The date an event (e.g. employment_end) happened to a subject, if recorded. */

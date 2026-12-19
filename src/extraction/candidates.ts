@@ -31,3 +31,29 @@ export function candidatesFor(loaded: LoadedPack, subjectKind: string): Extracti
   }
   return [...seen.values()];
 }
+
+/**
+ * uploadChoices — the list shown under "What is this document for?" when
+ * someone uploads.
+ *
+ * Takes: a loaded rule pack, the subject's kind, and the ids of the
+ * requirements that apply to this subject right now (from the engine's
+ * results, leaving out "not applicable" ones). Returns: the candidates
+ * (see candidatesFor) that can prove at least one of those requirements,
+ * either as the requirement's own type or through also_satisfied_by.
+ * Why: a cook should not have to scroll past nurse licenses. If nothing
+ * applies yet (e.g. no role chosen), every candidate is offered instead,
+ * so an upload is never blocked by an empty list.
+ */
+export function uploadChoices(loaded: LoadedPack, subjectKind: string, applicableRequirementIds: string[]): ExtractionCandidate[] {
+  const all = candidatesFor(loaded, subjectKind);
+  const applicable = new Set(applicableRequirementIds);
+  const wanted = new Set<string>();
+  for (const req of loaded.pack.requirements) {
+    if (!applicable.has(req.id)) continue;
+    wanted.add(req.credential_type ?? req.id);
+    for (const other of req.also_satisfied_by) wanted.add(other);
+  }
+  const filtered = all.filter((c) => wanted.has(c.credential_type));
+  return filtered.length > 0 ? filtered : all;
+}

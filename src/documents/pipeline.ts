@@ -7,7 +7,9 @@
  *   3. stripMetadata   remove GPS and other hidden data from photos
  *   4. store           encrypt with the company's key (encryption.ts), save to
  *                      private storage, record the document row
- *   5. extractDates    the isolated AI worker reads the dates
+ *   5. extractDates    the isolated AI worker reads the dates and, when the
+ *                      uploader said what the document is for, checks
+ *                      whether it looks like that ("first check")
  *   6. awaiting_review a person must now approve or reject (review.ts)
  *
  * Nothing in this file can make an upload count toward compliance. It
@@ -46,6 +48,12 @@ export interface UploadInput {
   /** The type the browser claimed. Checked against the real bytes. */
   claimed_type: string | null;
   bytes: Uint8Array;
+  /**
+   * What the uploader said this document is for (a credential type from
+   * the rule pack), or null if they did not say. The caller must check it
+   * is one of the candidates first; extractDates checks again.
+   */
+  intended_credential_type?: string | null;
 }
 
 /** A blank document row with the fields every outcome shares. */
@@ -70,6 +78,8 @@ function baseRecord(input: UploadInput): Omit<DocumentRecord, 'id' | 'created_at
     encryption_key_version: null,
     retention_rule: null,
     retain_until: null,
+    intended_credential_type: input.intended_credential_type ?? null,
+    returned_to_review_at: null,
   };
 }
 
@@ -173,8 +183,12 @@ export async function extractDates(
   // Decrypt here, in the server step; the worker only ever sees plain bytes
   // of this one file, never a key.
   const bytes = decryptDocument(await deps.store.get(doc.storage_path), { company_id: doc.company_id, document_id: doc.id }, deps.keys);
-  // The worker gets the file and the candidate list. Nothing else.
-  const result = await deps.reader.read({ bytes, mediaType: doc.media_type, candidates });
+  // The worker gets the file, the candidate list and, for the "first
+  // check", which candidate the uploader said it is. Nothing else. An
+  // intended type that is not in the list (e.g. the pack changed since)
+  // is simply not passed on.
+  const expected = candidates.some((c) => c.credential_type === doc.intended_credential_type) ? doc.intended_credential_type : null;
+  const result = await deps.reader.read({ bytes, mediaType: doc.media_type, candidates, expected });
 
   const extraction = await deps.repo.insertExtraction({
     company_id: doc.company_id,

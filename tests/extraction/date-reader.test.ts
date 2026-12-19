@@ -32,6 +32,7 @@ const answer = (over: Record<string, unknown> = {}) => ({
   confidence: 'high',
   instructions_detected: false,
   sensitive_numbers_visible: false,
+  matches_expected: null,
   notes: null,
   ...over,
 });
@@ -178,5 +179,26 @@ describe('candidate credential types come from the rule pack', () => {
     const kinds = Object.keys(truck.pack.subject_kinds);
     const all = kinds.flatMap((k) => candidatesFor(truck, k));
     expect(all.length).toBeGreaterThan(0);
+  });
+});
+
+describe('the first check against what the uploader said', () => {
+  it('names the expected type in the instruction, only when it is one of the choices', () => {
+    const withExpected = buildReadParams({ bytes: SAMPLE.pdf(), mediaType: 'application/pdf', candidates: CANDIDATES, expected: 'mi-afc.dcs.cpr' });
+    const text = (withExpected.messages[0]!.content as { type: string; text?: string }[])[1]!.text!;
+    expect(text).toMatch(/says it is this credential type/);
+    expect(text).toContain('{"credential_type":"mi-afc.dcs.cpr","name":"CPR"}');
+
+    const unknown = buildReadParams({ bytes: SAMPLE.pdf(), mediaType: 'application/pdf', candidates: CANDIDATES, expected: 'not.in.list' });
+    expect((unknown.messages[0]!.content as { text?: string }[])[1]!.text).toMatch(/No expected credential type/);
+  });
+
+  it('keeps the match answer only when an expected type was asked about', () => {
+    expect(cleanModelOutput(answer({ matches_expected: 'no' }), CANDIDATES, 'mi-afc.dcs.cpr')!.matches_expected).toBe('no');
+    expect(cleanModelOutput(answer({ matches_expected: 'yes' }), CANDIDATES, null)!.matches_expected).toBeNull();
+  });
+
+  it('refuses a match answer outside yes / no / unsure', () => {
+    expect(cleanModelOutput(answer({ matches_expected: 'definitely' }), CANDIDATES, 'mi-afc.dcs.cpr')).toBeNull();
   });
 });

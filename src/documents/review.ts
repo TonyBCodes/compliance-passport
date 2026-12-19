@@ -24,6 +24,16 @@
  *   when; the documents row keeps the file's fingerprint (sha256) as proof
  *   of what was reviewed, even after the file is gone.
  *
+ * FIXING A MISTAKE (owner ask, Dec 18, 2026 ET)
+ *   - undoApproval: the upload goes back to the review queue and its
+ *     credential is marked "rejected", so it stops counting at once.
+ *   - changeApproval: the upload is moved to another requirement (or its
+ *     dates fixed). A new verified credential replaces the old one, which
+ *     is marked "rejected".
+ *   Nothing is deleted: rejected credentials stay for the audit trail.
+ *   The database enforces the same rules (app.guard_document_review in
+ *   20261226000000_upload_purpose_and_undo_approval.sql).
+ *
  * IN PRODUCTION
  *   The approve/reject updates run as the signed-in reviewer (so row-level
  *   security and the trigger see who they are). Deleting the stored file
@@ -199,20 +209,142 @@ export async function approveUpload(
     credential_id,
   });
 
-  // Keep the original for inspections, or delete it now? (see the top of this file)
-  const rule = documentRetentionFor(args.pack, args.subjectKind, args.values.credential_type);
-  if (!rule.keep || args.sensitiveNumbersVisible) {
+  const kept = await applyRetention(deps, doc, args.pack, args.subjectKind, args.values, args.sensitiveNumbersVisible);
+  return { credential_id, corrected_fields, ...kept };
+}
+
+/**
+ * applyRetention — after an approval (or a change to one), decides whether
+ * the original file is kept for inspections, and until when, or deleted now.
+ * (See the top of this file for the rules.)
+ *
+ * Takes: the dependencies, the document, the pack, the subject's kind, the
+ * approved values and the "ID number visible" answer. Returns: whether the
+ * original is kept and the last day it is kept (null = until an event, or
+ * not kept).
+ */
+async function applyRetention(
+  deps: ReviewDeps,
+  doc: DocumentRecord,
+  pack: LoadedPack,
+  subjectKind: string,
+  values: ReviewedValues,
+  sensitiveNumbersVisible: boolean,
+): Promise<{ original_kept: boolean; retain_until: string | null }> {
+  // Already gone (e.g. deleted at the first approval): nothing to decide.
+  if (!doc.storage_path) return { original_kept: false, retain_until: null };
+  const rule = documentRetentionFor(pack, subjectKind, values.credential_type);
+  if (!rule.keep || sensitiveNumbersVisible) {
     await deleteOriginal(deps, doc);
-    return { credential_id, corrected_fields, original_kept: false, retain_until: null };
+    return { original_kept: false, retain_until: null };
   }
   const now = deps.now?.() ?? new Date();
   const until = retainUntil(rule, {
-    issued_on: args.values.issued_on,
+    issued_on: values.issued_on,
     approved_on: todayIn(RETENTION_ZONE, now),
     event_on: typeof rule.counted_from === 'object' ? await deps.repo.subjectEventDate(doc.subject_id, rule.counted_from.event) : null,
   });
   await deps.repo.updateDocument(doc.id, { retention_rule: rule, retain_until: until });
-  return { credential_id, corrected_fields, original_kept: true, retain_until: until };
+  return { original_kept: true, retain_until: until };
+}
+
+/**
+ * loadApprovedDocument — fetches a document and checks its approval can be
+ * undone or changed now. Throws a ReviewError otherwise.
+ */
+async function loadApprovedDocument(repo: DocumentRepository, documentId: string, reviewerUserId: string): Promise<DocumentRecord> {
+  if (!reviewerUserId) throw new ReviewError('A signed-in person must make this change.');
+  const doc = await repo.getDocument(documentId);
+  if (!doc) throw new ReviewError(`Document ${documentId} not found.`);
+  if (doc.status !== 'verified') {
+    throw new ReviewError(`Only an approved upload can be undone or changed (this one is ${doc.status}).`);
+  }
+  return doc;
+}
+
+/**
+ * undoApproval — a person takes back an approval made by mistake.
+ *
+ * Takes: the dependencies and { documentId, reviewerUserId, reason }.
+ * Returns: nothing. The credential the approval created is marked
+ * "rejected" (it stops counting straight away; the row is kept for the
+ * audit trail), and the upload goes back to the review queue with a fresh
+ * 30 days before the "nobody reviewed it" clean-up. The kept original, if
+ * any, stays, so it can be looked at again. If the original was already
+ * deleted (for example an ID number was visible), the reviewer can still
+ * approve again from the values, or reject it.
+ */
+export async function undoApproval(
+  deps: ReviewDeps,
+  args: { documentId: string; reviewerUserId: string; reason: string },
+): Promise<void> {
+  const doc = await loadApprovedDocument(deps.repo, args.documentId, args.reviewerUserId);
+  const reason = args.reason.trim();
+  if (!reason) throw new ReviewError('Please say why the approval is being undone.');
+  if (doc.credential_id) await deps.repo.rejectCredential(doc.credential_id);
+  await deps.repo.updateDocument(doc.id, {
+    status: 'awaiting_review',
+    credential_id: null,
+    reviewed_by: null,
+    reviewed_at: null,
+    // Kept short to fit the column (500 characters).
+    review_note: `Approval undone: ${reason}`.slice(0, 500),
+    retention_rule: null,
+    retain_until: null,
+    returned_to_review_at: deps.now?.() ?? new Date(),
+  });
+}
+
+/**
+ * changeApproval — a person moves an approved upload to another
+ * requirement, or fixes its dates or issuer, in one step.
+ *
+ * Takes: the same arguments as approveUpload. Returns: the new
+ * credential's id and whether the original is still kept.
+ * Why one step instead of "undo then approve again": the requirement never
+ * flips to "missing" in between, and nobody has to find the upload in the
+ * queue again. The new values are checked against the rule pack exactly
+ * like a first approval; the old credential is marked "rejected".
+ * Retention is worked out again for the new credential type, so moving an
+ * upload to a type the pack says never to keep deletes the original.
+ */
+export async function changeApproval(
+  deps: ReviewDeps,
+  args: {
+    documentId: string;
+    reviewerUserId: string;
+    pack: LoadedPack;
+    subjectKind: string;
+    values: ReviewedValues;
+    sensitiveNumbersVisible: boolean;
+    note?: string;
+  },
+): Promise<{ credential_id: string; original_kept: boolean; retain_until: string | null }> {
+  const doc = await loadApprovedDocument(deps.repo, args.documentId, args.reviewerUserId);
+  const level = checkReviewedValues(args.pack, args.subjectKind, args.values);
+
+  const { id: credential_id } = await deps.repo.insertCredential({
+    company_id: doc.company_id,
+    subject_id: doc.subject_id,
+    credential_type: args.values.credential_type,
+    issuer_name: args.values.issuer_name,
+    issued_on: args.values.issued_on,
+    expires_on: args.values.expires_on,
+    issuer_time_zone: args.values.issuer_time_zone,
+    source_id: args.values.source_id,
+    verification_level: level,
+    review_status: 'verified',
+    created_by: args.reviewerUserId,
+  });
+  if (doc.credential_id) await deps.repo.rejectCredential(doc.credential_id);
+  const updated = await deps.repo.updateDocument(doc.id, {
+    reviewed_by: args.reviewerUserId,
+    reviewed_at: deps.now?.() ?? new Date(),
+    review_note: args.note ?? doc.review_note,
+    credential_id,
+  });
+  const kept = await applyRetention(deps, updated, args.pack, args.subjectKind, args.values, args.sensitiveNumbersVisible);
+  return { credential_id, ...kept };
 }
 
 /**
@@ -276,7 +408,8 @@ export async function purgeExpiredOriginals(deps: ReviewDeps): Promise<number> {
 export async function purgeUnreviewed(deps: ReviewDeps, maxDaysPending = 30): Promise<number> {
   const now = deps.now?.() ?? new Date();
   const cutoff = new Date(now.getTime() - maxDaysPending * 24 * 60 * 60 * 1000);
-  const stale = await deps.repo.listDocuments({ statuses: ['awaiting_extraction', 'awaiting_review'], createdBefore: cutoff });
+  // "Waiting since" restarts when an approval is undone (see ports.ts).
+  const stale = await deps.repo.listDocuments({ statuses: ['awaiting_extraction', 'awaiting_review'], waitingBefore: cutoff });
   for (const doc of stale) {
     await deps.repo.updateDocument(doc.id, { status: 'expired_unreviewed' });
     await deleteOriginal(deps, doc);

@@ -179,7 +179,7 @@ export class SupabaseDocumentStore implements DocumentStore {
 
 /** Columns of documents, in the order the pipeline's record lists them. */
 const DOCUMENT_COLUMNS =
-  'id, company_id, subject_id, uploaded_by, status, rejection_reason, media_type, size_bytes, sha256, storage_path, scanned_at, scan_engine, reviewed_by, reviewed_at, review_note, credential_id, original_deleted_at, encryption_key_version, retention_rule, retain_until, created_at';
+  'id, company_id, subject_id, uploaded_by, status, rejection_reason, media_type, size_bytes, sha256, storage_path, scanned_at, scan_engine, reviewed_by, reviewed_at, review_note, credential_id, original_deleted_at, encryption_key_version, retention_rule, retain_until, intended_credential_type, returned_to_review_at, created_at';
 
 /** toDate — takes a database timestamp (text) or null, returns a Date or null. */
 function toDate(v: unknown): Date | null {
@@ -193,6 +193,7 @@ function toDocument(row: Record<string, unknown>): DocumentRecord {
     scanned_at: toDate(row.scanned_at),
     reviewed_at: toDate(row.reviewed_at),
     original_deleted_at: toDate(row.original_deleted_at),
+    returned_to_review_at: toDate(row.returned_to_review_at),
     created_at: toDate(row.created_at) ?? new Date(),
   };
 }
@@ -243,6 +244,7 @@ export class SupabaseDocumentRepository implements DocumentRepository {
       confidence: e.fields?.confidence ?? null,
       instructions_detected: e.fields?.instructions_detected ?? false,
       sensitive_numbers_visible: e.fields?.sensitive_numbers_visible ?? false,
+      matches_expected: e.fields?.matches_expected ?? null,
       notes: (e.fields ? e.fields.notes : e.message)?.slice(0, 300) ?? null,
     };
     const { data, error } = await this.server.from('document_extractions').insert(row).select('id, created_at').single();
@@ -268,14 +270,30 @@ export class SupabaseDocumentRepository implements DocumentRepository {
     return { id: data.id as string };
   }
 
-  async listDocuments(filter: { statuses: DocumentStatus[]; createdBefore: Date }): Promise<DocumentRecord[]> {
-    const { data, error } = await this.server
+  async listDocuments(filter: { statuses: DocumentStatus[]; waitingBefore: Date }): Promise<DocumentRecord[]> {
+    // "Waiting since" = returned_to_review_at when an approval was undone,
+    // otherwise created_at. Two plain queries are clearer (and safer to
+    // write) than one combined "or" filter.
+    const before = filter.waitingBefore.toISOString();
+    const neverReturned = await this.server
       .from('documents')
       .select(DOCUMENT_COLUMNS)
       .in('status', filter.statuses)
-      .lt('created_at', filter.createdBefore.toISOString());
-    if (error) throw new Error(`Could not list documents: ${error.message}`);
-    return (data ?? []).map(toDocument);
+      .is('returned_to_review_at', null)
+      .lt('created_at', before);
+    if (neverReturned.error) throw new Error(`Could not list documents: ${neverReturned.error.message}`);
+    const returned = await this.server
+      .from('documents')
+      .select(DOCUMENT_COLUMNS)
+      .in('status', filter.statuses)
+      .lt('returned_to_review_at', before);
+    if (returned.error) throw new Error(`Could not list documents: ${returned.error.message}`);
+    return [...(neverReturned.data ?? []), ...(returned.data ?? [])].map(toDocument);
+  }
+
+  async rejectCredential(credentialId: string): Promise<void> {
+    const { error } = await this.server.from('credentials').update({ review_status: 'rejected' }).eq('id', credentialId);
+    if (error) throw new Error(`Could not stop the old record counting: ${error.message}`);
   }
 
   async listKeptOriginals(): Promise<DocumentRecord[]> {
@@ -316,6 +334,7 @@ export function toExtraction(row: Record<string, unknown>): ExtractionRecord {
           confidence: (row.confidence as 'high' | 'medium' | 'low' | null) ?? 'low',
           instructions_detected: Boolean(row.instructions_detected),
           sensitive_numbers_visible: Boolean(row.sensitive_numbers_visible),
+          matches_expected: (row.matches_expected as 'yes' | 'no' | 'unsure' | null) ?? null,
           notes: (row.notes as string | null) ?? null,
         }
       : null,
@@ -352,6 +371,17 @@ export class ReviewRepository extends SupabaseDocumentRepository {
     const { data, error } = await this.person.from('credentials').insert(c).select('id').single();
     if (error) throw new Error(`Could not save the credential: ${error.message}`);
     return { id: data.id as string };
+  }
+
+  /**
+   * rejectCredential — through the PERSON's connection, so row-level
+   * security checks they may edit this company's records. (The database's
+   * review guard also does this when the upload is undone or changed.)
+   */
+  async rejectCredential(credentialId: string): Promise<void> {
+    const { data, error } = await this.person.from('credentials').update({ review_status: 'rejected' }).eq('id', credentialId).select('id');
+    if (error) throw new Error(`Could not stop the old record counting: ${error.message}`);
+    if (!data || data.length === 0) throw new Error('You do not have permission to change this record.');
   }
 
   async updateDocument(id: string, patch: Partial<Omit<DocumentRecord, 'id' | 'company_id'>>): Promise<DocumentRecord> {
