@@ -24,6 +24,11 @@
  *     DOCUMENT_MASTER_KEYS   "1:<base64 32 bytes>", encrypts every file
  *     DOCUMENT_LINK_SECRET   signs the 5-minute view/print links
  *     CLAMD_HOST, CLAMD_PORT the virus scanner (uploads fail closed without it)
+ *     CLAMD_TLS_CA, CLAMD_TLS_CERT, CLAMD_TLS_KEY
+ *                            the certificates that encrypt and lock the
+ *                            connection to the scanner (required whenever
+ *                            the scanner is on another machine; see
+ *                            src/documents/scanner.ts and scanner/README.md)
  *     ANTHROPIC_API_KEY      optional: the date reader. Without it, uploads
  *                            still go to review and a person types the dates.
  *   documentSetup() reports which are missing, so pages can say
@@ -32,7 +37,7 @@
 import 'server-only';
 import { createClient as createSupabaseClient, type SupabaseClient } from '@supabase/supabase-js';
 import { keyProviderFromEnv, type KeyProvider } from '@engine-src/documents/encryption';
-import { ClamdScanner, type MalwareScanner } from '@engine-src/documents/scanner';
+import { clamdScannerFromEnv, missingScannerSettings, type MalwareScanner } from '@engine-src/documents/scanner';
 import type {
   AccessLog,
   DocumentRecord,
@@ -68,7 +73,8 @@ export function documentSetup(env: NodeJS.ProcessEnv = process.env): DocumentSet
   if (!secretKey(env)) missing.push('SUPABASE_SECRET_KEY');
   if (!env.DOCUMENT_MASTER_KEYS) missing.push('DOCUMENT_MASTER_KEYS');
   if (!env.DOCUMENT_LINK_SECRET) missing.push('DOCUMENT_LINK_SECRET');
-  if (!env.CLAMD_HOST) missing.push('CLAMD_HOST');
+  // CLAMD_HOST, plus the certificate settings when the scanner is remote.
+  missing.push(...missingScannerSettings(env));
   return { ready: missing.length === 0, missing, dateReader: Boolean(env.ANTHROPIC_API_KEY) };
 }
 
@@ -115,7 +121,9 @@ export function documentServices(): DocumentServices {
     repo: new SupabaseDocumentRepository(server),
     store: new SupabaseDocumentStore(server),
     keys: keyProviderFromEnv(),
-    scanner: new ClamdScanner({ host: process.env.CLAMD_HOST!, port: Number(process.env.CLAMD_PORT || 3310) }),
+    // Builds an encrypted, certificate-checked connection for a remote
+    // scanner, and refuses to build a plain one (see scanner.ts).
+    scanner: clamdScannerFromEnv(),
     reader: setup.dateReader ? claudeDateReaderFromEnv() : manualDateReader,
     log: new SupabaseAccessLog(server),
     checker: new SupabaseAccessChecker(server),

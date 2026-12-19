@@ -1,0 +1,54 @@
+# fly.toml — how Fly.io runs the Docredi virus scanner.
+#
+# One always-on server in Ashburn, Virginia ("iad"), close to the web app
+# on Vercel (also US East), so files travel a short distance. Fly.io passes
+# raw encrypted connections straight through to stunnel on port 3311; it
+# never decrypts them (no "handlers" below), so only our server and the
+# web app ever see a file.
+#
+# Cost (Fly.io prices checked Dec 18, 2026 ET): shared CPU + 3 GB memory
+# ≈ $18.70/month, plus a dedicated IPv4 address $2/month. ClamAV needs
+# about 1.2 GB for signatures and about 2.4 GB for a moment during its
+# daily signature swap, which is why 3 GB. For 2 GB (≈ $12.70/month),
+# set memory = "2gb" AND SCANNER_LOW_MEMORY = "true" below.
+
+app = "docredi-scanner"
+primary_region = "iad"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  SCANNER_LOW_MEMORY = "false"
+
+# If the start script exits (something broke), start the server again.
+[[restart]]
+  policy = "always"
+
+[[services]]
+  protocol = "tcp"
+  internal_port = 3311
+  # Always on: a stopped scanner would make every upload fail.
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[services.ports]]
+    port = 3311
+    # No handlers: TLS is end to end, from the web app to stunnel.
+
+  [services.concurrency]
+    type = "connections"
+    soft_limit = 8
+    hard_limit = 16
+
+  # Fly.io checks the front door answers; the start script checks clamd.
+  [[services.tcp_checks]]
+    interval = "15s"
+    timeout = "2s"
+    grace_period = "3m"
+
+[[vm]]
+  cpu_kind = "shared"
+  cpus = 1
+  memory = "3gb"

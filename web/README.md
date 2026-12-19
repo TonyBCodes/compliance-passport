@@ -77,7 +77,8 @@ Settings → Environment Variables; never in code):
 | `SUPABASE_SECRET_KEY` | Supabase server key (Project Settings → API keys → secret). Stores files and document rows. |
 | `DOCUMENT_MASTER_KEYS` | `1:<base64 of 32 random bytes>`. Encrypts every file. Back it up outside the app: if lost, files cannot be opened. |
 | `DOCUMENT_LINK_SECRET` | A long random string that signs the 5-minute view links. |
-| `CLAMD_HOST`, `CLAMD_PORT` | The ClamAV virus scanner (not on Vercel; a small separate server). Uploads fail closed without it. |
+| `CLAMD_HOST`, `CLAMD_PORT` | The ClamAV virus scanner (not on Vercel; a small separate server, see `../scanner/README.md`). Uploads fail closed without it. |
+| `CLAMD_TLS_CA`, `CLAMD_TLS_CERT`, `CLAMD_TLS_KEY` | The certificates that encrypt and lock the connection to the scanner (PEM, or base64 of PEM). Required whenever the scanner is not on the same machine; without them uploads are refused rather than sent unencrypted. |
 | `ANTHROPIC_API_KEY` | Optional. Without it, reviewers type the dates themselves. |
 
 The private storage bucket `documents` is created by the migration
