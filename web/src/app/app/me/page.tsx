@@ -8,7 +8,7 @@
  * gives them their own rows only (plus the home they work at, which some
  * rules depend on); they cannot see coworkers or change any record.
  */
-import { uploadChoices } from '@engine-src/extraction/candidates';
+import { candidatesFor, uploadChoices } from '@engine-src/extraction/candidates';
 import { loadCompanySnapshot } from '@/lib/data/compliance';
 import { documentMatches, isUploadFilter, parseFilter, statusMatches, summarizeRecord } from '@/lib/record-summary';
 import { FilterBar, RecordSummaryCard } from '@/components/app/RecordSummaryCard';
@@ -27,7 +27,9 @@ import { uploadDocument } from '../actions';
 export default async function MyDocuments({ searchParams }: { searchParams: Promise<{ welcome?: string; invite?: string; show?: string }> }) {
   const { welcome, invite, show } = await searchParams;
   // The dashboard filter: a status box filters the requirement list; an
-  // upload box filters "Your uploads".
+  // upload box swaps the requirement list for a list of the matching
+  // uploads (owner's report, Dec 18, 2026 ~10:41 PM ET: it only pointed to
+  // the small "Your uploads" card, which read as an empty result).
   const filter = parseFilter(show);
   const uploadFilter = filter !== null && isUploadFilter(filter);
   const session = await getSession();
@@ -57,7 +59,11 @@ export default async function MyDocuments({ searchParams }: { searchParams: Prom
       // The worker's own records on file, for the summary at the top.
       const credentials = snapshot?.credentials.filter((c) => c.subject_id === link.subject_id) ?? [];
       const summary = summarizeRecord(evaluated?.results ?? [], credentials, (docs ?? []) as { status: string; credential_id: string | null }[]);
-      return { link, evaluated, docs: docs ?? [], choices, summary };
+      // Plain names for every credential type this person can have, so an
+      // upload can say what it counts as (approved) or was sent as.
+      const typeName = new Map(snapshot && kind ? candidatesFor(snapshot.pack, kind).map((c) => [c.credential_type, c.name]) : []);
+      const typeOfCredential = new Map(credentials.map((c) => [c.id, c.credential_type]));
+      return { link, evaluated, docs: docs ?? [], choices, summary, typeName, typeOfCredential };
     }),
   );
 
@@ -81,7 +87,15 @@ export default async function MyDocuments({ searchParams }: { searchParams: Prom
         </Card>
       ) : null}
 
-      {sections.map(({ link, evaluated, docs, choices, summary }) => (
+      {sections.map(({ link, evaluated, docs, choices, summary, typeName, typeOfCredential }) => {
+        // The uploads the active upload box keeps (all of them when no box is on).
+        const shownDocs = docs.filter((d) => !uploadFilter || documentMatches(d.status as string, filter!));
+        /** nameOf — takes an upload, returns what it counts as (if approved) or was sent as, in plain words. */
+        const nameOf = (d: (typeof docs)[number]) => {
+          const type = (d.credential_id ? typeOfCredential.get(d.credential_id as string) : undefined) ?? (d.intended_credential_type as string | null);
+          return type ? (typeName.get(type) ?? type) : 'Not sure what it is for';
+        };
+        return (
         <div key={link.subject_id} className="mb-10 grid gap-6 lg:grid-cols-3">
           <div className="lg:col-span-3">
             <RecordSummaryCard summary={summary} basePath="/app/me" active={filter} />
@@ -94,10 +108,28 @@ export default async function MyDocuments({ searchParams }: { searchParams: Prom
                 <FilterBar basePath="/app/me" active={filter} />
               </div>
             ) : null}
-            {!evaluated || evaluated.results.length === 0 ? (
+            {uploadFilter ? (
+              // An upload box is on: list the uploads themselves here.
+              shownDocs.length === 0 ? (
+                <EmptyState title="Nothing here" body='No uploads match this box. Use "Show all" to see everything.' />
+              ) : (
+                <ul className="divide-y divide-slate-900/5 text-sm">
+                  {shownDocs.map((d) => (
+                    <li key={d.id as string} className="flex items-center justify-between gap-4 px-5 py-3">
+                      <div className="min-w-0">
+                        <p className="font-medium">{nameOf(d)}</p>
+                        <p className="text-slate-500">Uploaded {formatMoment(d.created_at as string)}</p>
+                        {d.rejection_reason ? <p className="text-slate-500">Reason: {String(d.rejection_reason)}</p> : null}
+                      </div>
+                      <ToneBadge tone={d.status === 'verified' ? 'good' : d.status === 'awaiting_review' || d.status === 'awaiting_extraction' ? 'warn' : 'bad'}>
+                        {DOCUMENT_STATUS_LABELS[d.status as string] ?? String(d.status)}
+                      </ToneBadge>
+                    </li>
+                  ))}
+                </ul>
+              )
+            ) : !evaluated || evaluated.results.length === 0 ? (
               <EmptyState title="Nothing is required of you yet" body="Your employer may still be setting up your role." />
-            ) : uploadFilter ? (
-              <EmptyState title="Your matching uploads are listed under Your uploads" />
             ) : evaluated.results.filter((r) => !filter || statusMatches(r.status, filter)).length === 0 ? (
               <EmptyState title="Nothing here" body='Nothing matches this box. Use "Show all" to see everything.' />
             ) : (
@@ -131,19 +163,17 @@ export default async function MyDocuments({ searchParams }: { searchParams: Prom
             </Card>
             <Card>
               <CardHeader title="Your uploads" />
-              {docs.filter((d) => !uploadFilter || documentMatches(d.status as string, filter!)).length === 0 ? (
-                <EmptyState title={uploadFilter ? 'Nothing here' : 'No uploads yet'} />
+              {docs.length === 0 ? (
+                <EmptyState title="No uploads yet" />
               ) : (
                 <ul className="divide-y divide-slate-900/5 text-sm">
-                  {docs.filter((d) => !uploadFilter || documentMatches(d.status as string, filter!)).map((d) => (
+                  {docs.map((d) => (
                     <li key={d.id as string} className="px-5 py-3">
                       <div className="flex items-center justify-between gap-2">
                         <span>{formatMoment(d.created_at as string)}</span>
                         <ToneBadge tone={d.status === 'verified' ? 'good' : d.status === 'awaiting_review' ? 'warn' : 'bad'}>{DOCUMENT_STATUS_LABELS[d.status as string] ?? String(d.status)}</ToneBadge>
                       </div>
-                      {d.intended_credential_type ? (
-                        <p className="mt-1 text-slate-500">For: {choices.find((c) => c.credential_type === d.intended_credential_type)?.name ?? String(d.intended_credential_type)}</p>
-                      ) : null}
+                      <p className="mt-1 text-slate-500">For: {nameOf(d)}</p>
                       {d.rejection_reason ? <p className="mt-1 text-slate-500">{String(d.rejection_reason)}</p> : null}
                     </li>
                   ))}
@@ -152,7 +182,8 @@ export default async function MyDocuments({ searchParams }: { searchParams: Prom
             </Card>
           </div>
         </div>
-      ))}
+        );
+      })}
     </>
   );
 }
