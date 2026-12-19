@@ -3,7 +3,10 @@
  *
  * Supabase adds a one-time code to the link. We trade that code for a
  * signed-in session (stored in cookies), then send the person on to the app.
- * If anything is wrong, they go to /login with a short error note.
+ * Password-reset emails (Supabase's default template) land here too, with
+ * ?next=/reset-password, so the person can then choose a new password.
+ * If anything is wrong, they go to /login (or, for a reset link, back to
+ * /forgot-password) with a short error note.
  */
 import { NextResponse, type NextRequest } from 'next/server';
 import type { EmailOtpType } from '@supabase/supabase-js';
@@ -32,5 +35,8 @@ export async function GET(request: NextRequest) {
       if (!error) return NextResponse.redirect(`${origin}${next}`);
     }
   }
-  return NextResponse.redirect(`${origin}/login?error=link`);
+  // A failed password-reset link goes back to the "Forgot password" page
+  // (so they can ask for a fresh link); any other failed link goes to /login.
+  const failPath = next === '/reset-password' ? '/forgot-password?error=link' : '/login?error=link';
+  return NextResponse.redirect(`${origin}${failPath}`);
 }
