@@ -190,7 +190,15 @@ export default async function SubjectPage({
     return filteredItems(grouped.byRequirement.get(r.requirement_id) ?? { credentials: [], documents: [] }).documents.length > 0;
   });
   const otherItems = filteredItems(grouped.other);
-  const showOther = (!filter || isUploadFilter(filter)) && (otherItems.credentials.length > 0 || otherItems.documents.length > 0);
+  // Under an upload box ("Uploaded documents" or "Uploads to review") the
+  // page shows ONE plain list of the uploads themselves instead of the
+  // requirement rows (owner's report, Dec 18, 2026 ~10:29 PM ET: the rows
+  // folded an approved upload into its record line, so no list of
+  // uploads appeared). That list already includes uploads tied to no
+  // requirement, so the "Other" card is hidden then.
+  const uploadView = filter !== null && isUploadFilter(filter);
+  const uploadList = uploadView ? docRows.filter((d) => documentMatches(d.status, filter)) : [];
+  const showOther = !filter && (otherItems.credentials.length > 0 || otherItems.documents.length > 0);
 
   const worst = worstStatus(results.map((r) => r.status));
 
@@ -215,13 +223,21 @@ export default async function SubjectPage({
           <RecordSummaryCard summary={summarizeRecord(results, credentials, docRows)} basePath={basePath} active={filter} />
           <div id="requirements" className="scroll-mt-6">
           <Card>
-            <CardHeader title="Requirements" description="Each row shows where a requirement stands. Open a row to see its records and uploads, and what you can do." />
+            {uploadView ? (
+              <CardHeader title={filter === 'review' ? 'Uploads to review' : 'Uploaded documents'} description="Every upload for this record, newest first, with what it is for and where it stands." />
+            ) : (
+              <CardHeader title="Requirements" description="Each row shows where a requirement stands. Open a row to see its records and uploads, and what you can do." />
+            )}
             {filter ? (
               <div className="px-5 pb-3">
                 <FilterBar basePath={basePath} active={filter} />
               </div>
             ) : null}
-            {results.length === 0 ? (
+            {uploadView ? (
+              <div className="px-5 pb-5 text-sm">
+                <UploadedDocsList documents={uploadList} credentials={credentials} editable={editable} typeName={typeName} />
+              </div>
+            ) : results.length === 0 ? (
               <EmptyState title="No requirements apply" body={subject.kind === getBrand().app.inviteKind ? 'Tick this person’s roles under Details, so the right rules apply.' : undefined} />
             ) : visibleResults.length === 0 ? (
               <EmptyState title={showOther ? 'None under a requirement' : 'Nothing here'} body={showOther ? 'See "Other records and uploads" below.' : 'Nothing matches this box. Use "Show all" to see everything.'} />
@@ -237,7 +253,7 @@ export default async function SubjectPage({
                   const waiting = items.documents.filter((d) => d.status === 'awaiting_review' || d.status === 'awaiting_extraction').length;
                   return (
                     <li key={r.requirement_id}>
-                      <details className="group" open={openFor === r.requirement_id || (filter !== null && isUploadFilter(filter))}>
+                      <details className="group" open={openFor === r.requirement_id}>
                         <summary className="flex cursor-pointer list-none items-center justify-between gap-4 px-5 py-3 hover:bg-slate-50">
                           <div className="flex min-w-0 items-center gap-2">
                             <ChevronRight className="size-4 shrink-0 text-slate-400 transition-transform group-open:rotate-90" aria-hidden />
@@ -626,6 +642,83 @@ function RecordList({
           </div>
         </li>
       ))}
+    </ul>
+  );
+}
+
+/**
+ * UploadedDocsList — the plain list shown when an upload box on the
+ * dashboard is clicked: one line per upload, newest first.
+ *
+ * Takes:
+ *   - documents: the uploads to show (already filtered by the box);
+ *   - credentials: this record's records on file, to name what an
+ *     approved upload became;
+ *   - editable: true for owners and admins (shows Review / Change links);
+ *   - typeName: credential type id -> its plain name from the rule pack.
+ * Returns the list, or a short note when there is nothing to show.
+ *
+ * Why it exists: the requirement rows show an approved upload only as a
+ * few words on its record's line ("uploaded <date>"), which did not read
+ * as a list of documents. Here each upload is its own line, saying what it
+ * counts as (if approved) or what the uploader said it was for.
+ */
+function UploadedDocsList({
+  documents,
+  credentials,
+  editable,
+  typeName,
+}: {
+  documents: DocRow[];
+  credentials: CredentialRow[];
+  editable: boolean;
+  typeName: Map<string, string>;
+}) {
+  if (documents.length === 0) {
+    return <p className="text-slate-500">No uploads match this box. Use "Show all" to see everything.</p>;
+  }
+  const credentialById = new Map(credentials.map((c) => [c.id, c]));
+  /** nameFor — takes a credential type id (or null), returns its plain name. */
+  const nameFor = (type: string | null) => (type ? (typeName.get(type) ?? humanize(type)) : null);
+  return (
+    <ul className="divide-y divide-slate-900/5 rounded-xl border border-slate-900/10">
+      {documents.map((d) => {
+        // An approved upload counts as its record's type; otherwise use
+        // what the uploader picked ("What is this document for?").
+        const record = d.credential_id ? credentialById.get(d.credential_id) : undefined;
+        const countsAs = nameFor(record?.credential_type ?? null);
+        const intended = nameFor(d.intended_credential_type);
+        const title = countsAs ?? intended ?? 'Not sure what it is for';
+        const waiting = d.status === 'awaiting_review' || d.status === 'awaiting_extraction';
+        return (
+          <li key={d.id} className="flex items-center justify-between gap-4 px-4 py-2.5">
+            <div className="min-w-0">
+              <p className="font-medium">{title}</p>
+              <p className="text-slate-500">
+                Uploaded {formatMoment(d.created_at)}
+                {countsAs ? ' · counts as this' : intended ? ' · sent as this' : ''}
+                {d.status === 'verified' && d.reviewed_at ? ` · approved ${formatMoment(d.reviewed_at)}` : ''}
+                {record?.expires_on ? ` · ends ${formatDate(record.expires_on)}` : ''}
+                {d.original_deleted_at ? ' · original deleted (dates kept)' : ''}
+              </p>
+              {d.rejection_reason ? <p className="text-slate-500">Reason: {d.rejection_reason}</p> : null}
+            </div>
+            <div className="flex shrink-0 items-center gap-3">
+              {editable && d.status === 'awaiting_review' ? (
+                <Link className="font-medium text-brand hover:underline" href={`/app/review/${d.id}`}>
+                  Review
+                </Link>
+              ) : null}
+              {editable && d.status === 'verified' ? (
+                <Link className="font-medium text-brand hover:underline" href={`/app/review/${d.id}`}>
+                  Change or undo
+                </Link>
+              ) : null}
+              <ToneBadge tone={d.status === 'verified' ? 'good' : waiting ? 'warn' : 'bad'}>{DOCUMENT_STATUS_LABELS[d.status] ?? d.status}</ToneBadge>
+            </div>
+          </li>
+        );
+      })}
     </ul>
   );
 }
