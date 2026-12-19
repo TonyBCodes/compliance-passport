@@ -2,6 +2,8 @@
  * page.tsx (/app/staff/<id>, /app/homes/<id>, ...) — one record's page.
  *
  * WHAT IT SHOWS
+ *   - a summary dashboard: counts by status, records on file, uploads
+ *     waiting (owner's ask, Dec 18, 2026 ET; lib/record-summary.ts);
  *   - every requirement that applies, as ONE collapsible row with its
  *     status flag (owner's ask, Dec 18, 2026 ET). Opening a row shows the
  *     engine's plain-English reasons, that requirement's records on file
@@ -23,6 +25,8 @@ import { candidatesFor, uploadChoices } from '@engine-src/extraction/candidates'
 import { ChevronRight } from 'lucide-react';
 import { loadCompanySnapshot, type CredentialRow } from '@/lib/data/compliance';
 import { groupByRequirement } from '@/lib/requirement-items';
+import { summarizeRecord } from '@/lib/record-summary';
+import { RecordSummaryCard } from '@/components/app/RecordSummaryCard';
 import { canEdit, requireMembership } from '@/lib/data/workspace';
 import { DOCUMENT_STATUS_LABELS, formatDate, formatMoment, friendlyReason, humanize, relativeDays, worstStatus } from '@/lib/format';
 import { documentSetup } from '@/lib/server/documents';
@@ -184,8 +188,9 @@ export default async function SubjectPage({
       />
 
       <div className="grid gap-6 lg:grid-cols-3">
-        {/* Left: one collapsible row per requirement, then the upload block */}
+        {/* Left: the summary dashboard, one collapsible row per requirement, then the upload block */}
         <div className="space-y-6 lg:col-span-2">
+          <RecordSummaryCard summary={summarizeRecord(results, credentials, docRows)} />
           <Card>
             <CardHeader title="Requirements" description="Each row shows where a requirement stands. Open a row to see its records and uploads, and what you can do." />
             {results.length === 0 ? (

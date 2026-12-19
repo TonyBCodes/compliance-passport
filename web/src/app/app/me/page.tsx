@@ -3,12 +3,15 @@
  *
  * A worker who signed in through an invite link sees, for each record
  * they are linked to, the same requirement statuses the office sees, the
- * documents they have uploaded and an upload box. Row-level security
+ * documents they have uploaded and an upload box, with a summary
+ * dashboard of counts at the top (lib/record-summary.ts). Row-level security
  * gives them their own rows only (plus the home they work at, which some
  * rules depend on); they cannot see coworkers or change any record.
  */
 import { uploadChoices } from '@engine-src/extraction/candidates';
 import { loadCompanySnapshot } from '@/lib/data/compliance';
+import { summarizeRecord } from '@/lib/record-summary';
+import { RecordSummaryCard } from '@/components/app/RecordSummaryCard';
 import { getSession } from '@/lib/data/workspace';
 import { DOCUMENT_STATUS_LABELS, formatDate, formatMoment, relativeDays } from '@/lib/format';
 import { documentSetup } from '@/lib/server/documents';
@@ -36,7 +39,7 @@ export default async function MyDocuments({ searchParams }: { searchParams: Prom
       const evaluated = snapshot?.evaluated.get(link.subject_id);
       const { data: docs } = await session.supabase
         .from('documents')
-        .select('id, status, rejection_reason, created_at, intended_credential_type')
+        .select('id, status, rejection_reason, created_at, intended_credential_type, credential_id')
         .eq('subject_id', link.subject_id)
         .order('created_at', { ascending: false })
         .limit(20);
@@ -44,7 +47,10 @@ export default async function MyDocuments({ searchParams }: { searchParams: Prom
       const applicable = (evaluated?.results ?? []).filter((r) => r.status !== 'not_applicable').map((r) => r.requirement_id);
       const kind = snapshot?.subjects.find((s) => s.id === link.subject_id)?.kind;
       const choices = snapshot && kind ? uploadChoices(snapshot.pack, kind, applicable) : [];
-      return { link, evaluated, docs: docs ?? [], choices };
+      // The worker's own records on file, for the summary at the top.
+      const credentials = snapshot?.credentials.filter((c) => c.subject_id === link.subject_id) ?? [];
+      const summary = summarizeRecord(evaluated?.results ?? [], credentials, (docs ?? []) as { status: string; credential_id: string | null }[]);
+      return { link, evaluated, docs: docs ?? [], choices, summary };
     }),
   );
 
@@ -68,8 +74,11 @@ export default async function MyDocuments({ searchParams }: { searchParams: Prom
         </Card>
       ) : null}
 
-      {sections.map(({ link, evaluated, docs, choices }) => (
+      {sections.map(({ link, evaluated, docs, choices, summary }) => (
         <div key={link.subject_id} className="mb-10 grid gap-6 lg:grid-cols-3">
+          <div className="lg:col-span-3">
+            <RecordSummaryCard summary={summary} />
+          </div>
           <Card className="lg:col-span-2">
             <CardHeader title={link.display_name} description={companyName.get(link.company_id)} />
             {!evaluated || evaluated.results.length === 0 ? (
