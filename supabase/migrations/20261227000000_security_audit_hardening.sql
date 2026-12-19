@@ -2,8 +2,8 @@
 --
 -- WHAT THIS IS FOR
 --   Database fixes from the full security audit of Fri Dec 18, 2026
---   (US Eastern). Both close gaps an owner or admin could use from their
---   own browser by calling the database directly, skipping our app.
+--   (US Eastern). The first two close gaps an owner or admin could use from
+--   their own browser by calling the database directly, skipping our app.
 --
 --   1. THE REVIEW RECORD CAN'T BE REWRITTEN AFTER THE FACT.
 --      Before: once an upload was approved, an admin could quietly change
