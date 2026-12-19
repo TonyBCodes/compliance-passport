@@ -25,8 +25,8 @@ import { candidatesFor, uploadChoices } from '@engine-src/extraction/candidates'
 import { ChevronRight } from 'lucide-react';
 import { loadCompanySnapshot, type CredentialRow } from '@/lib/data/compliance';
 import { groupByRequirement } from '@/lib/requirement-items';
-import { summarizeRecord } from '@/lib/record-summary';
-import { RecordSummaryCard } from '@/components/app/RecordSummaryCard';
+import { documentMatches, isUploadFilter, parseFilter, statusMatches, summarizeRecord } from '@/lib/record-summary';
+import { FilterBar, RecordSummaryCard } from '@/components/app/RecordSummaryCard';
 import { canEdit, requireMembership } from '@/lib/data/workspace';
 import { DOCUMENT_STATUS_LABELS, formatDate, formatMoment, friendlyReason, humanize, relativeDays, worstStatus } from '@/lib/format';
 import { documentSetup } from '@/lib/server/documents';
@@ -75,11 +75,13 @@ export default async function SubjectPage({
   searchParams,
 }: {
   params: Promise<{ section: string; id: string }>;
-  searchParams: Promise<{ for?: string }>;
+  searchParams: Promise<{ for?: string; show?: string }>;
 }) {
   const { section: sectionPath, id } = await params;
   // ?for=<requirement id>: set by "Upload a document for this".
-  const { for: forRequirement } = await searchParams;
+  // ?show=<filter>: set by clicking a box in the summary dashboard.
+  const { for: forRequirement, show } = await searchParams;
+  const filter = parseFilter(show);
   const section = sectionByPath(sectionPath);
   if (!section) notFound();
 
@@ -170,6 +172,26 @@ export default async function SubjectPage({
   const forReq = openFor ? reqById.get(openFor) : undefined;
   const uploadDefault = forReq ? (forReq.credential_type ?? forReq.id) : '';
 
+  // The dashboard filter (owner's ask, Dec 18, 2026 ~10:19 PM ET). A status
+  // box keeps only requirements with that status; an upload box keeps only
+  // requirements that have matching uploads, opens them, and lists just
+  // those uploads (and the records they created).
+  const basePath = subjectHref(subject.kind, subject.id);
+  /** filteredItems — takes a row's records and uploads, returns what the active upload filter keeps. */
+  const filteredItems = (items: { credentials: CredentialRow[]; documents: DocRow[] }) => {
+    if (!filter || !isUploadFilter(filter)) return items;
+    const documents = items.documents.filter((d) => documentMatches(d.status, filter));
+    const linked = new Set(documents.map((d) => d.credential_id));
+    return { credentials: items.credentials.filter((c) => linked.has(c.id)), documents };
+  };
+  const visibleResults = results.filter((r) => {
+    if (!filter) return true;
+    if (!isUploadFilter(filter)) return statusMatches(r.status, filter);
+    return filteredItems(grouped.byRequirement.get(r.requirement_id) ?? { credentials: [], documents: [] }).documents.length > 0;
+  });
+  const otherItems = filteredItems(grouped.other);
+  const showOther = (!filter || isUploadFilter(filter)) && (otherItems.credentials.length > 0 || otherItems.documents.length > 0);
+
   const worst = worstStatus(results.map((r) => r.status));
 
   return (
@@ -190,15 +212,23 @@ export default async function SubjectPage({
       <div className="grid gap-6 lg:grid-cols-3">
         {/* Left: the summary dashboard, one collapsible row per requirement, then the upload block */}
         <div className="space-y-6 lg:col-span-2">
-          <RecordSummaryCard summary={summarizeRecord(results, credentials, docRows)} />
+          <RecordSummaryCard summary={summarizeRecord(results, credentials, docRows)} basePath={basePath} active={filter} />
+          <div id="requirements" className="scroll-mt-6">
           <Card>
             <CardHeader title="Requirements" description="Each row shows where a requirement stands. Open a row to see its records and uploads, and what you can do." />
+            {filter ? (
+              <div className="px-5 pb-3">
+                <FilterBar basePath={basePath} active={filter} />
+              </div>
+            ) : null}
             {results.length === 0 ? (
               <EmptyState title="No requirements apply" body={subject.kind === getBrand().app.inviteKind ? 'Tick this person’s roles under Details, so the right rules apply.' : undefined} />
+            ) : visibleResults.length === 0 ? (
+              <EmptyState title={showOther ? 'None under a requirement' : 'Nothing here'} body={showOther ? 'See "Other records and uploads" below.' : 'Nothing matches this box. Use "Show all" to see everything.'} />
             ) : (
               <ul className="divide-y divide-slate-900/5">
-                {results.map((r) => {
-                  const items = grouped.byRequirement.get(r.requirement_id) ?? { credentials: [], documents: [] };
+                {visibleResults.map((r) => {
+                  const items = filteredItems(grouped.byRequirement.get(r.requirement_id) ?? { credentials: [], documents: [] });
                   const req = reqById.get(r.requirement_id);
                   const ownType = req ? (req.credential_type ?? req.id) : r.requirement_id;
                   // Sources of the operator's own that THIS requirement accepts.
@@ -207,7 +237,7 @@ export default async function SubjectPage({
                   const waiting = items.documents.filter((d) => d.status === 'awaiting_review' || d.status === 'awaiting_extraction').length;
                   return (
                     <li key={r.requirement_id}>
-                      <details className="group" open={openFor === r.requirement_id}>
+                      <details className="group" open={openFor === r.requirement_id || (filter !== null && isUploadFilter(filter))}>
                         <summary className="flex cursor-pointer list-none items-center justify-between gap-4 px-5 py-3 hover:bg-slate-50">
                           <div className="flex min-w-0 items-center gap-2">
                             <ChevronRight className="size-4 shrink-0 text-slate-400 transition-transform group-open:rotate-90" aria-hidden />
@@ -273,12 +303,13 @@ export default async function SubjectPage({
               </ul>
             )}
           </Card>
+          </div>
 
-          {grouped.other.credentials.length > 0 || grouped.other.documents.length > 0 ? (
+          {showOther ? (
             <Card>
               <CardHeader title="Other records and uploads" description="Not tied to any requirement above, e.g. an upload sent without saying what it is for." />
               <div className="p-5 text-sm">
-                <RecordList credentials={grouped.other.credentials} documents={grouped.other.documents} editable={editable} typeName={typeName} countsUntil={countsUntil} />
+                <RecordList credentials={otherItems.credentials} documents={otherItems.documents} editable={editable} typeName={typeName} countsUntil={countsUntil} />
               </div>
             </Card>
           ) : null}

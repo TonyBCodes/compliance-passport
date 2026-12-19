@@ -45,18 +45,19 @@ test('percent good treats "not due yet" as fine, and an empty record as 100%', (
   assert.equal(percentGood(summarizeRecord([], [], [])), 100);
 });
 
-test('total documents counts an approved upload and its record once', () => {
-  const s = summarizeRecord(
-    [],
-    [
-      { review_status: 'verified', replaced_by: null }, // from the approved upload below
-      { review_status: 'verified', replaced_by: null }, // recorded from own files
-    ],
-    [
-      { status: 'verified', credential_id: 'c1' },
-      { status: 'awaiting_review', credential_id: null },
-      { status: 'rejected', credential_id: null },
-    ],
-  );
-  assert.equal(s.totalDocuments, 4);
+test('a tile shows exactly the rows it counts', async () => {
+  const { statusMatches, documentMatches, parseFilter } = await import('../src/lib/record-summary.ts');
+  const statuses: Status[] = ['met', 'upcoming', 'expiring_soon', 'expired', 'missing', 'blocked', 'needs_review'];
+  const s = summarizeRecord(results(statuses), [], [{ status: 'awaiting_review' }, { status: 'verified' }]);
+  assert.equal(statuses.filter((st) => statusMatches(st, 'good')).length, s.good);
+  assert.equal(statuses.filter((st) => statusMatches(st, 'not_due')).length, s.notDueYet);
+  assert.equal(statuses.filter((st) => statusMatches(st, 'expiring')).length, s.expiringSoon);
+  assert.equal(statuses.filter((st) => statusMatches(st, 'expired')).length, s.expired);
+  assert.equal(statuses.filter((st) => statusMatches(st, 'missing')).length, s.missing);
+  assert.equal(['awaiting_review', 'verified'].filter((d) => documentMatches(d, 'review')).length, s.uploadsWaiting);
+  assert.equal(['awaiting_review', 'verified'].filter((d) => documentMatches(d, 'uploads')).length, s.uploadsTotal);
+  // Anything typed into the address that is not a filter means "show all".
+  assert.equal(parseFilter('expired'), 'expired');
+  assert.equal(parseFilter('<script>'), null);
+  assert.equal(parseFilter(undefined), null);
 });
