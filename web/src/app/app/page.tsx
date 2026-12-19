@@ -4,6 +4,9 @@
  * It shows one of these:
  *   1. Company members: the Overview (how many homes and staff, what needs
  *      attention now, what is coming due, uploads waiting for review).
+ *      "Needs attention" is one collapsible line per home or person with
+ *      counts ("6 missing, 1 expired"); opening a line shows that record's
+ *      list (owner's ask, Dec 18, 2026 ET).
  *      Before that, an owner or admin whose company has never added a home
  *      (the brand's first "places" section) gets the "Tell us about your
  *      first home" step: where it is, from the rule pack's home fields
@@ -28,14 +31,15 @@ import { redirect } from 'next/navigation';
 import { AlertTriangle, CalendarClock, ClipboardCheck, Home, Users } from 'lucide-react';
 import { getBrand } from '@/config/brand';
 import { attentionItems, loadCompanySnapshot } from '@/lib/data/compliance';
+import { groupAttention } from '@/lib/attention-groups';
+import { AttentionGroupRow } from '@/components/app/AttentionGroupRow';
 import { canEdit, getActiveMembership, getSession } from '@/lib/data/workspace';
 import { requiredProblems, type LinkTypeDef } from '@/lib/pack-forms';
 import { sectionByKind, subjectHref } from '@/lib/sections';
 import type { LoadedPack } from '@engine/index';
-import { ATTENTION_STATUSES, formatDate, humanize, relativeDays, STATUS_INFO } from '@/lib/format';
+import { ATTENTION_STATUSES, humanize, relativeDays, STATUS_INFO } from '@/lib/format';
 import { INVITE_COOKIE, TEAM_INVITE_COOKIE } from '@/lib/invite';
 import { Card, CardHeader, EmptyState, Field, inputClass, Notice, PageHeader } from '@/components/app/ui';
-import { StatusBadge } from '@/components/app/StatusBadge';
 import { ActionForm } from '@/components/app/ActionForm';
 import { SubmitButton } from '@/components/app/SubmitButton';
 import { AttributeInputs } from '@/components/app/AttributeInputs';
@@ -154,6 +158,14 @@ export default async function AppHome({ searchParams }: { searchParams: Promise<
 
   const evaluated = [...snapshot.evaluated.values()];
   const attention = attentionItems(evaluated, ATTENTION_STATUSES, SEVERITY);
+  // The same items, one group per home or person (homes first, then your
+  // own record, then other staff). Every record with a problem gets a
+  // line, so nobody is cut off the list (owner's report, Dec 18, 2026 ET).
+  const attentionGroups = groupAttention(
+    attention,
+    brand.app.sections.map((s) => s.kind),
+    session.userId,
+  );
   // "Coming up": things not yet a problem that end or fall due soon.
   const comingUp = attentionItems(evaluated, ['met', 'upcoming'], SEVERITY)
     .filter((i) => {
@@ -256,26 +268,21 @@ export default async function AppHome({ searchParams }: { searchParams: Promise<
 
       <div className="mt-8 grid gap-6 lg:grid-cols-5">
         <Card className="lg:col-span-3">
-          <CardHeader title="Needs attention" description="Expired, missing, waiting for review, or ending soon. Worst first." />
-          {attention.length === 0 ? (
+          <CardHeader
+            title="Needs attention"
+            description="Expired, missing, waiting for review, or ending soon. One line per home or person: click a line to see the list."
+          />
+          {attentionGroups.length === 0 ? (
             <EmptyState title={isEmpty ? 'Nothing to check yet' : 'All clear'} body={isEmpty ? undefined : 'Nothing is expired, missing or ending soon.'} />
           ) : (
             <ul className="divide-y divide-slate-900/5">
-              {attention.slice(0, 25).map(({ subject, result }) => (
-                <li key={`${subject.id}-${result.requirement_id}`}>
-                  <SubjectRequirementRow subjectId={subject.id} kind={subject.kind} name={subject.display_name} requirement={result.name}>
-                    <div className="flex flex-col items-end gap-1">
-                      <StatusBadge status={result.status} />
-                      <span className="text-xs text-slate-500">
-                        {result.valid_until ? `Ends ${formatDate(result.valid_until)}` : result.due_on ? `Due ${formatDate(result.due_on)}` : ''}
-                      </span>
-                    </div>
-                  </SubjectRequirementRow>
+              {attentionGroups.map((group) => (
+                <li key={group.subject.id}>
+                  <AttentionGroupRow group={group} />
                 </li>
               ))}
             </ul>
           )}
-          {attention.length > 25 ? <p className="px-5 py-3 text-sm text-slate-500">And {attention.length - 25} more. Open each record to see them all.</p> : null}
         </Card>
 
         <Card className="lg:col-span-2">
