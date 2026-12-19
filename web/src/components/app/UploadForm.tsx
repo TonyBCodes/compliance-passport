@@ -52,8 +52,9 @@ async function shrinkImage(file: File): Promise<File> {
 
 /**
  * UploadForm — takes the upload action, the record id, whether uploads are
- * switched on, the note to show while they are not, and the "What is this
- * for?" choices (from the rule pack; the list is hidden when empty).
+ * switched on, the note to show while they are not, the "What is this
+ * for?" choices (from the rule pack; the list is hidden when empty), and
+ * which choice to start with.
  */
 export function UploadForm({
   action,
@@ -61,12 +62,15 @@ export function UploadForm({
   enabled,
   disabledNote,
   choices = [],
+  defaultChoice = '',
 }: {
   action: (prev: ActionState, form: FormData) => Promise<ActionState>;
   subjectId: string;
   enabled: boolean;
   disabledNote: string;
   choices?: UploadChoice[];
+  /** The choice to start with, e.g. from an "Upload for this" link. Empty = "Not sure". */
+  defaultChoice?: string;
 }) {
   const [state, formAction] = useActionState(action, {} as ActionState);
   const [localError, setLocalError] = useState<string | null>(null);
@@ -107,7 +111,15 @@ export function UploadForm({
       {choices.length > 0 ? (
         <label className="block text-sm">
           <span className="mb-1 block font-medium text-slate-700">What is this document for?</span>
-          <select ref={purpose} name="intended_credential_type" defaultValue="" className={inputClass}>
+          <select
+            ref={purpose}
+            name="intended_credential_type"
+            // A new key when the starting choice changes makes React redraw
+            // the list with that choice selected (defaultValue is read once).
+            key={defaultChoice}
+            defaultValue={choices.some((c) => c.credential_type === defaultChoice) ? defaultChoice : ''}
+            className={inputClass}
+          >
             <option value="">Not sure / something else</option>
             {choices.map((c) => (
               <option key={c.credential_type} value={c.credential_type}>
