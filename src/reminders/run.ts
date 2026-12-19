@@ -69,7 +69,15 @@ export interface DeliveryRecord {
  * The database's answer to "may we send this email?" (reserve_email_send).
  * 'ok' means it has been counted; anything else is the reason it may not.
  */
-export type ReserveResult = 'ok' | 'stopped' | 'address_limit' | 'company_limit' | 'confirm_address_limit' | 'confirm_company_limit';
+export type ReserveResult =
+  | 'ok'
+  | 'stopped'
+  | 'address_limit'
+  | 'company_limit'
+  | 'confirm_address_limit'
+  | 'confirm_company_limit'
+  // Invite emails only (migration 20261227000000): 50 per company a day.
+  | 'invite_company_limit';
 
 /** The database calls the job needs (the Supabase version is in web/src/lib/server/reminders.ts). */
 export interface ReminderRepository {

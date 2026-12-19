@@ -17,9 +17,9 @@
  *   held). Never an address, a name or an error with personal data in it,
  *   because this answer ends up in Vercel's logs.
  */
-import { createHash, timingSafeEqual } from 'node:crypto';
 import { runReminders } from '@engine-src/reminders/run';
 import { getBrand } from '@/config/brand';
+import { isCronCaller } from '@/lib/cron-auth';
 import { serverClient } from '@/lib/server/documents';
 import { emailSender } from '@/lib/server/email';
 import { linkSettings, reminderSetup, SupabaseReminderRepository } from '@/lib/server/reminders';
@@ -29,22 +29,10 @@ export const dynamic = 'force-dynamic';
 // seconds on every plan for Node.js functions.
 export const maxDuration = 300;
 
-/**
- * sameSecret — takes what the caller sent and the real secret, returns
- * true only if they match. Both are hashed first so the comparison has a
- * fixed length and fixed timing.
- */
-function sameSecret(given: string, expected: string): boolean {
-  const a = createHash('sha256').update(given).digest();
-  const b = createHash('sha256').update(expected).digest();
-  return timingSafeEqual(a, b);
-}
-
 /** GET — runs the reminder job once. Takes the request; returns counts as JSON. */
 export async function GET(request: Request) {
-  const cronSecret = process.env.CRON_SECRET;
-  const auth = request.headers.get('authorization') ?? '';
-  if (!cronSecret || cronSecret.length < 16 || !sameSecret(auth, `Bearer ${cronSecret}`)) {
+  // Same check as every scheduled job (lib/cron-auth.ts).
+  if (!isCronCaller(request.headers.get('authorization'), process.env.CRON_SECRET)) {
     return new Response('Unauthorized', { status: 401 });
   }
 

@@ -48,8 +48,9 @@ import { companyDetailsFromForm } from '@/lib/company-details';
 import { duplicateMessage, uniqueKeysFor, type UniqueKey } from '@/lib/unique-keys';
 import { documentServices, documentSetup, ReviewRepository } from '@/lib/server/documents';
 import { emailSender } from '@/lib/server/email';
-import { sendContactConfirmation } from '@/lib/server/reminders';
+import { reserveInviteEmail, sendContactConfirmation } from '@/lib/server/reminders';
 import { TEAM_INVITE_COOKIE } from '@/lib/invite';
+import { uploadLimitReason } from '@/lib/upload-limits';
 import type { ActionState } from './action-state';
 
 /** How long an invite link works. */
@@ -220,6 +221,21 @@ async function saveOwnEmail(session: Session, companyId: string, subjectId: stri
     is_subject_self: true,
   });
   return error ? friendly(error.message) : null;
+}
+
+/**
+ * unexpected — takes an error that was not a ReviewError and the sentence
+ * to show instead; returns that sentence.
+ *
+ * Why (security audit, Dec 18, 2026 ET): these errors can carry database
+ * or storage details (table names, constraint names, ids). Those help an
+ * attacker map the system and mean nothing to a reviewer, so people see a
+ * plain sentence and the details go to the server log only (never any
+ * document content: the messages are our own code's or the database's).
+ */
+function unexpected(err: unknown, sentence: string): string {
+  console.error('review action failed:', err instanceof Error ? err.message : String(err));
+  return sentence;
 }
 
 /** friendly — turns a database error into plain English without internals. */
@@ -884,6 +900,10 @@ export async function createInvite(_prev: ActionState, form: FormData): Promise<
   if (!sender) {
     return { link, message: `Emailing is not switched on yet, so copy this link and send it to ${subject.display_name} yourself. It works once, for ${INVITE_DAYS} days.` };
   }
+  // Count this email against the daily caps first (security audit, Dec
+  // 18, 2026 ET). If the cap is reached, the link is shown to copy instead.
+  const refused = await reserveInviteEmail(membership.company_id, to);
+  if (refused) return { link, message: `${refused} Copy this link and send it to ${subject.display_name} yourself. It works once, for ${INVITE_DAYS} days.` };
   const content = composeInviteEmail({
     personName: subject.display_name,
     companyName: membership.company_name,
@@ -1024,6 +1044,10 @@ export async function createTeamInvite(_prev: ActionState, form: FormData): Prom
 
   const sender = emailSender();
   if (!sender) return { link, message: `Emailing is not switched on yet. ${copyMessage}` };
+  // Count this email against the daily caps first (security audit, Dec
+  // 18, 2026 ET). If the cap is reached, the link is shown to copy instead.
+  const refused = await reserveInviteEmail(membership.company_id, email);
+  if (refused) return { link, message: `${refused} ${copyMessage}` };
   const content = composeTeamInviteEmail({
     companyName: membership.company_name,
     role,
@@ -1157,6 +1181,21 @@ export async function uploadDocument(_prev: ActionState, form: FormData): Promis
   }
 
   const services = documentServices();
+
+  // Daily limits (security audit, Dec 18, 2026 ET): each upload costs a
+  // virus scan and, with the AI reader on, a Claude call. Counted with the
+  // server connection because a worker cannot see other people's uploads,
+  // and only AFTER the person's own access was checked above.
+  const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+  const [mine, theirs] = await Promise.all([
+    services.server.from('documents').select('id', { count: 'exact', head: true }).eq('uploaded_by', session.userId).gte('created_at', since),
+    services.server.from('documents').select('id', { count: 'exact', head: true }).eq('company_id', subject.company_id as string).gte('created_at', since),
+  ]);
+  // If the count itself fails, refuse rather than skip the limit.
+  if (mine.error || theirs.error) return { error: 'Uploads are busy right now. Please try again in a minute.' };
+  const limited = uploadLimitReason({ person: mine.count ?? 0, company: theirs.count ?? 0 });
+  if (limited) return { error: limited };
+
   const { document } = await processUpload(
     services,
     {
@@ -1212,7 +1251,7 @@ export async function approveDocument(_prev: ActionState, form: FormData): Promi
     revalidatePath('/app', 'layout');
   } catch (err) {
     if (err instanceof ReviewError) return { error: err.message };
-    return { error: err instanceof Error ? err.message : 'Could not approve this document.' };
+    return { error: unexpected(err, 'Could not approve this document. Please try again.') };
   }
   redirect('/app/review?done=approved');
 }
@@ -1238,7 +1277,7 @@ export async function rejectDocument(_prev: ActionState, form: FormData): Promis
     await rejectUpload({ repo: new ReviewRepository(services.server, session.supabase), store: services.store }, { documentId, reviewerUserId: session.userId, reason });
   } catch (err) {
     if (err instanceof ReviewError) return { error: err.message };
-    return { error: err instanceof Error ? err.message : 'Could not reject this document.' };
+    return { error: unexpected(err, 'Could not reject this document. Please try again.') };
   }
   revalidatePath('/app', 'layout');
   redirect('/app/review?done=rejected');
@@ -1284,7 +1323,7 @@ export async function undoDocumentApproval(_prev: ActionState, form: FormData): 
     );
   } catch (err) {
     if (err instanceof ReviewError) return { error: err.message };
-    return { error: err instanceof Error ? err.message : 'Could not undo this approval.' };
+    return { error: unexpected(err, 'Could not undo this approval. Please try again.') };
   }
   revalidatePath('/app', 'layout');
   // Straight back to the same upload, now waiting for review again.
@@ -1325,7 +1364,7 @@ export async function changeDocumentApproval(_prev: ActionState, form: FormData)
     );
   } catch (err) {
     if (err instanceof ReviewError) return { error: err.message };
-    return { error: err instanceof Error ? err.message : 'Could not change this approval.' };
+    return { error: unexpected(err, 'Could not change this approval. Please try again.') };
   }
   revalidatePath('/app', 'layout');
   redirect(`/app/review/${documentId}?done=changed`);

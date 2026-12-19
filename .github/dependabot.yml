@@ -1,0 +1,43 @@
+# dependabot.yml — asks GitHub's Dependabot to open a pull request when a
+# package we use has a newer version, especially a security fix.
+#
+# WHY (security audit, Fri Dec 18, 2026 ET)
+#   Most real-world break-ins come through a known bug in an old library,
+#   not through our own code. Nothing was watching for those. Now, once a
+#   week, Dependabot checks:
+#     - the engine's packages (package.json at the top),
+#     - the website's packages (web/package.json),
+#     - the GitHub Actions our workflows use,
+#     - the virus scanner's base image (scanner/Dockerfile).
+#   Each update arrives as a normal pull request, so CI tests it and the
+#   owner decides whether to merge. Nothing updates by itself.
+#
+#   Also switch on "Dependabot security updates" in the repository's
+#   Settings > Code security, so urgent security fixes arrive straight away
+#   instead of waiting for the weekly check.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    # Group the small updates into one pull request a week, to keep the
+    # list short; security fixes still come one by one.
+    groups:
+      engine-minor-and-patch:
+        update-types: [minor, patch]
+  - package-ecosystem: npm
+    directory: /web
+    schedule:
+      interval: weekly
+    groups:
+      web-minor-and-patch:
+        update-types: [minor, patch]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker
+    directory: /scanner
+    schedule:
+      interval: weekly
